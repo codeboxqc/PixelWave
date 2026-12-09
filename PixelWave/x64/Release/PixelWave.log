@@ -1,0 +1,25 @@
+﻿  AdLibSynth.cpp
+  Application.cpp
+  AudioEngine.cpp
+  AudioExporter.cpp
+  Effects.cpp
+  Envelope.cpp
+  Filter.cpp
+  main.cpp
+  MidiPlayer.cpp
+  MiniaudioImpl.cpp
+  Modulation.cpp
+  NoiseGenerator.cpp
+  Oscillator.cpp
+  PresetManager.cpp
+  ProjectManager.cpp
+  RobotVoiceSynth.cpp
+  Settings.cpp
+  UI.cpp
+  WaveformGenerator.cpp
+  WaveformRenderer.cpp
+  Generating code
+  Previous IPDB not found, fall back to full compilation.
+  All 5480 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
+  Finished generating code
+  PixelWave.vcxproj -> E:\c-2026\PixelWave\x64\Release\PixelWave.exe

@@ -1,0 +1,9 @@
+{
+  "audio_device_index": -1,
+  "audio_sample_rate": 48000,
+  "auto_preview_on_change": false,
+  "last_export_dir": ".",
+  "last_project_dir": ".",
+  "simple_mode": false,
+  "user_presets_path": "presets/user_presets.json"
+}

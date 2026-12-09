@@ -1,0 +1,883 @@
+#include "AudioEngine.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+namespace pw {
+
+// ============================================================================
+// SynthVoice
+// ============================================================================
+
+SynthVoice::SynthVoice() {
+    prepare(48000.0);
+}
+
+void SynthVoice::prepare(double sampleRate) {
+    sampleRate_ = std::max(8000.0, sampleRate);
+    osc_.setSampleRate(sampleRate_);
+    adlib_.setSampleRate(sampleRate_);
+    robot_.setSampleRate(sampleRate_);
+    noise_.setSampleRate(sampleRate_);
+    mod_.setSampleRate(sampleRate_);
+    filter_.setSampleRate(sampleRate_);
+    effects_.setSampleRate(sampleRate_);
+    for (int i = 0; i < kParamCount; ++i) {
+        smoothers_[static_cast<size_t>(i)].configure(sampleRate_, 8.0);
+        smoothers_[static_cast<size_t>(i)].snap(target_.get(static_cast<ParamId>(i)));
+    }
+}
+
+void SynthVoice::trigger(const SynthParams& params, bool snapSmoothers) {
+    target_ = params;
+    target_.clampAll();
+
+    osc_.reset();
+    osc_.setSampleRate(sampleRate_);
+    osc_.setInitialPhase(target_.get(ParamId::OscillatorPhase));
+    adlib_.setSampleRate(sampleRate_);
+    robot_.reset();
+    robot_.setSampleRate(sampleRate_);
+    noise_.reset();
+    noise_.setSampleRate(sampleRate_);
+    mod_.reset();
+    mod_.setSampleRate(sampleRate_);
+    filter_.reset();
+    filter_.setSampleRate(sampleRate_);
+    effects_.reset();
+    effects_.setSampleRate(sampleRate_);
+
+    envelope_.configure(
+        sampleRate_,
+        target_.get(ParamId::Attack),
+        target_.get(ParamId::Decay),
+        target_.get(ParamId::Sustain),
+        target_.get(ParamId::Release),
+        target_.get(ParamId::SoundDuration)
+    );
+    envelope_.reset();
+
+    if (snapSmoothers) {
+        for (int i = 0; i < kParamCount; ++i) {
+            smoothers_[static_cast<size_t>(i)].snap(target_.get(static_cast<ParamId>(i)));
+        }
+    }
+    if (target_.synthMode == SynthEngineMode::AdLibOPL2) {
+        const double initFreq = std::clamp(
+            static_cast<double>(target_.get(ParamId::Frequency)) *
+            std::pow(2.0, static_cast<double>(target_.get(ParamId::FineTune)) / 1200.0),
+            16.0, 12000.0
+        );
+        adlib_.trigger(target_.oplPatchIndex, static_cast<float>(initFreq));
+    }
+    active_ = true;
+}
+
+void SynthVoice::updateTargetParams(const SynthParams& params) {
+    target_ = params;
+    target_.clampAll();
+
+    const double prevTime = envelope_.currentTimeSec();
+    envelope_.configure(
+        sampleRate_,
+        target_.get(ParamId::Attack),
+        target_.get(ParamId::Decay),
+        target_.get(ParamId::Sustain),
+        target_.get(ParamId::Release),
+        target_.get(ParamId::SoundDuration)
+    );
+    envelope_.seek(std::min(prevTime, envelope_.effective().totalDurationSec));
+}
+
+void SynthVoice::stop() {
+    active_ = false;
+    envelope_.reset();
+}
+
+void SynthVoice::seek(double timeSec) {
+    envelope_.seek(timeSec);
+}
+
+void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
+    if (!outInterleaved || frames == 0) return;
+    if (!active_) {
+        std::fill_n(outInterleaved, frames * 2, 0.0f);
+        return;
+    }
+
+    auto sm = [&](ParamId id) -> float {
+        return smoothers_[static_cast<size_t>(id)].process(target_.get(id));
+    };
+
+    for (size_t i = 0; i < frames; ++i) {
+        if (envelope_.isFinished()) {
+            if (loop) {
+                envelope_.reset();
+                osc_.setInitialPhase(target_.get(ParamId::OscillatorPhase));
+                robot_.reset();
+                mod_.reset();
+                if (target_.synthMode == SynthEngineMode::AdLibOPL2) {
+                    adlib_.trigger(target_.oplPatchIndex, target_.get(ParamId::Frequency));
+                }
+            } else {
+                adlib_.releaseKey();
+                std::fill_n(outInterleaved + i * 2, (frames - i) * 2, 0.0f);
+                active_ = false;
+                break;
+            }
+        }
+
+        const float freqHz = sm(ParamId::Frequency);
+        const float fineTune = sm(ParamId::FineTune);
+        const float waveBlend = sm(ParamId::WaveformBlend) * 0.01f;
+        const float pulseWidth = sm(ParamId::PulseWidth) * 0.01f;
+        const float oscPhase = sm(ParamId::OscillatorPhase);
+        const float subOsc = sm(ParamId::SubOscLevel) * 0.01f;
+        const float detune = sm(ParamId::OscillatorDetune);
+        const float oscMix = sm(ParamId::OscillatorMix) * 0.01f;
+
+        const float pitchStart = sm(ParamId::PitchStart);
+        const float pitchEnd = sm(ParamId::PitchEnd);
+        const float pitchSweep = sm(ParamId::PitchSweep);
+        const float pitchSweepTime = sm(ParamId::PitchSweepTime);
+        const float vibDepth = sm(ParamId::VibratoDepth);
+        const float vibSpeed = sm(ParamId::VibratoSpeed);
+
+        const float masterVol = sm(ParamId::MasterVolume) * 0.01f;
+        const float tremDepth = sm(ParamId::TremoloDepth);
+        const float tremSpeed = sm(ParamId::TremoloSpeed);
+
+        const float baseCutoff = sm(ParamId::FilterCutoff);
+        const float resonance = sm(ParamId::Resonance);
+        const float filterEnvAmt = sm(ParamId::FilterEnvAmount);
+        const float filterSweepTime = sm(ParamId::FilterSweepTime);
+        const float bitDepth = sm(ParamId::BitDepth);
+        const float srReduction = sm(ParamId::SampleRateReduction);
+
+        const float noiseLevel = sm(ParamId::NoiseLevel) * 0.01f;
+        const float noiseFreq = sm(ParamId::NoiseFrequency);
+        const auto noiseColor = static_cast<NoiseColor>(
+            std::clamp(static_cast<int>(std::lround(target_.get(ParamId::NoiseColor))), 0, static_cast<int>(NoiseColor::Count) - 1)
+        );
+        const float distortion = sm(ParamId::Distortion);
+        const float bitCrusher = sm(ParamId::BitCrusher);
+        const float ringMod = sm(ParamId::RingModulation);
+
+        const float stereoWidth = sm(ParamId::StereoWidth);
+        const float pan = sm(ParamId::Pan);
+        const float delayMix = sm(ParamId::DelayMix);
+        const float reverbMix = sm(ParamId::ReverbMix);
+
+        const float outputGain = sm(ParamId::OutputGain);
+        const float masterDynamics = sm(ParamId::MasterDynamics);
+
+        const double t = envelope_.currentTimeSec();
+        const float env = envelope_.nextSample();
+
+        const float modPitchHz = mod_.computePitchHz(
+            t, freqHz, pitchStart, pitchEnd, pitchSweep, pitchSweepTime, vibDepth, vibSpeed
+        );
+
+        const float nSample = (noiseLevel > 0.0f) ? (noise_.processColor(noiseColor, noiseFreq) * noiseLevel) : 0.0f;
+        const float tremGain = mod_.computeTremoloGain(tremDepth, tremSpeed);
+        const float amp = env * masterVol * tremGain;
+
+        float left = 0.0f;
+        float right = 0.0f;
+        float ringFreq = modPitchHz;
+
+        if (target_.synthMode == SynthEngineMode::AdLibOPL2) {
+            const double tunedHz = static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(fineTune) / 1200.0);
+            adlib_.setFrequency(static_cast<float>(tunedHz));
+            const auto& eff = envelope_.effective();
+            if (t >= std::max(0.0, eff.totalDurationSec - eff.releaseSec)) {
+                adlib_.releaseKey();
+            }
+            float oplL = 0.0f, oplR = 0.0f;
+            adlib_.renderSample(oplL, oplR);
+            const float oplAmp = masterVol * tremGain * std::min(1.0f, env * 4.0f);
+            left = (oplL + nSample * env) * oplAmp;
+            right = (oplR + nSample * env) * oplAmp;
+        } else if (target_.synthMode == SynthEngineMode::RobotVoice) {
+            const double tunedHz = static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(fineTune) / 1200.0);
+            const float rv = robot_.process(
+                target_.robotPresetType,
+                t,
+                envelope_.effective().totalDurationSec,
+                static_cast<float>(tunedHz),
+                target_.robotFormantShift,
+                target_.robotBuzz,
+                target_.robotRingMod
+            );
+            left = (rv + nSample) * amp;
+            right = (rv + nSample) * amp;
+        } else {
+            const OscOutput oscOut = osc_.process(
+                target_, modPitchHz, fineTune, waveBlend, pulseWidth, oscPhase, subOsc, detune, oscMix
+            );
+            left = (oscOut.left + nSample) * amp;
+            right = (oscOut.right + nSample) * amp;
+            ringFreq = oscOut.ringFreqHz;
+        }
+
+        const float cutoffHz = mod_.computeFilterCutoffHz(t, baseCutoff, filterEnvAmt, filterSweepTime);
+        filter_.process(left, right, cutoffHz, resonance, bitDepth, srReduction);
+
+        const float ringCarrier = mod_.nextRingCarrier(ringFreq * 0.5f + 220.0f);
+        effects_.process(
+            left, right, ringCarrier,
+            distortion, bitCrusher, ringMod,
+            stereoWidth, pan, delayMix, reverbMix,
+            outputGain, masterDynamics
+        );
+
+        outInterleaved[i * 2] = left;
+        outInterleaved[i * 2 + 1] = right;
+    }
+}
+
+void SynthVoice::renderOffline(
+    const SynthParams& params,
+    double sampleRate,
+    int channels,
+    std::vector<float>& outInterleaved,
+    const std::function<void(float)>& progressCb
+) {
+    if (channels <= 0 || sampleRate <= 0.0) return;
+    const double sr = std::max(8000.0, sampleRate);
+    const int ch = (channels == 1) ? 1 : 2;
+    const double dur = std::clamp(static_cast<double>(params.get(ParamId::SoundDuration)), 0.01, 60.0);
+    const size_t totalFrames = std::max<size_t>(1, static_cast<size_t>(std::llround(dur * sr)));
+
+    auto voice = std::make_unique<SynthVoice>();
+    voice->prepare(sr);
+    voice->trigger(params, true);
+
+    outInterleaved.resize(totalFrames * static_cast<size_t>(ch));
+
+    constexpr size_t kChunk = 1024;
+    std::array<float, kChunk * 2> stereoBuf{};
+    size_t done = 0;
+
+    while (done < totalFrames) {
+        const size_t n = std::min(kChunk, totalFrames - done);
+        voice->renderStereo(stereoBuf.data(), n, false);
+        if (ch == 2) {
+            std::memcpy(outInterleaved.data() + done * 2, stereoBuf.data(), n * 2 * sizeof(float));
+        } else {
+            for (size_t i = 0; i < n; ++i) {
+                outInterleaved[done + i] = 0.5f * (stereoBuf[i * 2] + stereoBuf[i * 2 + 1]);
+            }
+        }
+        done += n;
+        if (progressCb) {
+            progressCb(static_cast<float>(done) / static_cast<float>(totalFrames));
+        }
+    }
+}
+
+// ============================================================================
+// AudioEngine (miniaudio real-time backend)
+// ============================================================================
+
+AudioEngine::AudioEngine() {
+    scopeRing_.fill(0.0f);
+    paramBridge_.write(audioParams_);
+}
+
+AudioEngine::~AudioEngine() {
+    shutdown();
+}
+
+void AudioEngine::refreshDevices() {
+    devices_.clear();
+    deviceIds_.clear();
+
+    if (!contextInitialized_) {
+        if (ma_context_init(nullptr, 0, nullptr, &context_) != MA_SUCCESS) {
+            lastError_ = "Failed to initialize miniaudio context.";
+            return;
+        }
+        contextInitialized_ = true;
+    }
+
+    ma_device_info* pPlaybackInfos = nullptr;
+    ma_uint32 playbackCount = 0;
+    if (ma_context_get_devices(&context_, &pPlaybackInfos, &playbackCount, nullptr, nullptr) != MA_SUCCESS) {
+        lastError_ = "Failed to enumerate audio playback devices.";
+        return;
+    }
+
+    for (ma_uint32 i = 0; i < playbackCount; ++i) {
+        AudioDeviceInfo info;
+        info.name = pPlaybackInfos[i].name;
+        info.index = static_cast<int>(i);
+        info.isDefault = (pPlaybackInfos[i].isDefault != 0);
+        devices_.push_back(info);
+        deviceIds_.push_back(pPlaybackInfos[i].id);
+    }
+}
+
+bool AudioEngine::initialize(int sampleRate, int deviceIndex) {
+    shutdown();
+    lastError_.clear();
+
+    sampleRate_ = (sampleRate == 44100 || sampleRate == 48000 || sampleRate == 96000) ? sampleRate : 48000;
+    refreshDevices();
+
+    if (!contextInitialized_) {
+        return false;
+    }
+    if (devices_.empty()) {
+        lastError_ = "No audio playback devices detected. Offline editing and export remain available.";
+        return false;
+    }
+
+    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+    cfg.playback.format = ma_format_f32;
+    cfg.playback.channels = 2;
+    cfg.sampleRate = static_cast<ma_uint32>(sampleRate_);
+    cfg.dataCallback = &AudioEngine::dataCallback;
+    cfg.pUserData = this;
+    cfg.periodSizeInFrames = 256;
+
+    if (deviceIndex >= 0 && deviceIndex < static_cast<int>(deviceIds_.size())) {
+        cfg.playback.pDeviceID = &deviceIds_[static_cast<size_t>(deviceIndex)];
+        currentDeviceIndex_ = deviceIndex;
+    } else {
+        currentDeviceIndex_ = -1;
+        for (const auto& d : devices_) {
+            if (d.isDefault) {
+                currentDeviceIndex_ = d.index;
+                break;
+            }
+        }
+    }
+
+    voice_.prepare(static_cast<double>(sampleRate_));
+    midiOpl_.setSampleRate(static_cast<double>(sampleRate_));
+    midiOpl_.reset();
+
+    ma_result res = ma_device_init(&context_, &cfg, &device_);
+    if (res != MA_SUCCESS) {
+        lastError_ = std::string("Audio device open failed: ") + ma_result_description(res);
+        return false;
+    }
+
+    deviceInitialized_ = true;
+    res = ma_device_start(&device_);
+    if (res != MA_SUCCESS) {
+        lastError_ = std::string("Audio device start failed: ") + ma_result_description(res);
+        ma_device_uninit(&device_);
+        deviceInitialized_ = false;
+        return false;
+    }
+    return true;
+}
+
+void AudioEngine::shutdown() {
+    if (deviceInitialized_) {
+        ma_device_uninit(&device_);
+        deviceInitialized_ = false;
+    }
+    if (contextInitialized_) {
+        ma_context_uninit(&context_);
+        contextInitialized_ = false;
+    }
+    isPlaying_.store(false, std::memory_order_relaxed);
+    isPaused_.store(false, std::memory_order_relaxed);
+}
+
+void AudioEngine::updateParams(const SynthParams& params) {
+    paramBridge_.write(params);
+}
+
+void AudioEngine::play() { cmdQueue_.push({CmdType::Play, 0.0}); }
+void AudioEngine::stop() { cmdQueue_.push({CmdType::Stop, 0.0}); }
+void AudioEngine::pause() { cmdQueue_.push({CmdType::Pause, 0.0}); }
+void AudioEngine::restart() { cmdQueue_.push({CmdType::Restart, 0.0}); }
+void AudioEngine::preview() { cmdQueue_.push({CmdType::Preview, 0.0}); }
+void AudioEngine::seek(double timeSec) { cmdQueue_.push({CmdType::Seek, timeSec}); }
+void AudioEngine::setLoop(bool enabled) { loopEnabled_.store(enabled, std::memory_order_relaxed); }
+void AudioEngine::playTestTone() { cmdQueue_.push({CmdType::TestTone, 0.0}); }
+
+void AudioEngine::loadMidiSong(const MidiSong& song) {
+    loadedSongs_.push_back(std::make_unique<MidiSong>(song));
+    const double idx = static_cast<double>(loadedSongs_.size() - 1);
+    midiDurationSec_.store(song.durationSec, std::memory_order_relaxed);
+    cmdQueue_.push({CmdType::MidiLoad, idx});
+}
+
+void AudioEngine::midiPlay() { cmdQueue_.push({CmdType::MidiPlay, 0.0}); }
+void AudioEngine::midiStop() { cmdQueue_.push({CmdType::MidiStop, 0.0}); }
+void AudioEngine::midiPause() { cmdQueue_.push({CmdType::MidiPause, 0.0}); }
+void AudioEngine::midiSetMode(MidiPlayMode mode) { cmdQueue_.push({CmdType::MidiSetMode, static_cast<double>(static_cast<int>(mode))}); }
+void AudioEngine::midiSetSpeed(double speed) { cmdQueue_.push({CmdType::MidiSetSpeed, speed}); }
+void AudioEngine::midiSeek(double timeSec) { cmdQueue_.push({CmdType::MidiSeek, timeSec}); }
+void AudioEngine::midiSetUseSelectedInstrument(bool useSelected) { cmdQueue_.push({CmdType::MidiSetVoiceOverride, useSelected ? 1.0 : 0.0}); }
+void AudioEngine::triggerLivePianoNote(int midiNote) { cmdQueue_.push({CmdType::LiveNote, static_cast<double>(midiNote)}); }
+void AudioEngine::setLearnKeyState(int midiNote, bool down) {
+    const int m = std::clamp(midiNote, 0, 127);
+    cmdQueue_.push({CmdType::LearnKeyState, static_cast<double>(m + (down ? 1000 : 0))});
+}
+
+void AudioEngine::updateNoteBitmasks() {
+    uint64_t aLo = 0, aHi = 0;
+    uint64_t bLo = 0, bHi = 0;
+    uint64_t tLo = 0, tHi = 0;
+    uint64_t hLo = 0, hHi = 0;
+    for (int i = 0; i < 64; ++i) {
+        if (midiActiveCount_[static_cast<size_t>(i)] > 0) aLo |= (1ULL << i);
+        if (midiBassCount_[static_cast<size_t>(i)] > 0)   bLo |= (1ULL << i);
+        if (targetNotes_[static_cast<size_t>(i)])          tLo |= (1ULL << i);
+        if (heldLearnNotes_[static_cast<size_t>(i)])       hLo |= (1ULL << i);
+    }
+    for (int i = 64; i < 128; ++i) {
+        const int bit = i - 64;
+        if (midiActiveCount_[static_cast<size_t>(i)] > 0) aHi |= (1ULL << bit);
+        if (midiBassCount_[static_cast<size_t>(i)] > 0)   bHi |= (1ULL << bit);
+        if (targetNotes_[static_cast<size_t>(i)])          tHi |= (1ULL << bit);
+        if (heldLearnNotes_[static_cast<size_t>(i)])       hHi |= (1ULL << bit);
+    }
+    activeNotesLo_.store(aLo, std::memory_order_relaxed);
+    activeNotesHi_.store(aHi, std::memory_order_relaxed);
+    bassNotesLo_.store(bLo, std::memory_order_relaxed);
+    bassNotesHi_.store(bHi, std::memory_order_relaxed);
+    targetNotesLo_.store(tLo, std::memory_order_relaxed);
+    targetNotesHi_.store(tHi, std::memory_order_relaxed);
+    heldLearnLo_.store(hLo, std::memory_order_relaxed);
+    heldLearnHi_.store(hHi, std::memory_order_relaxed);
+}
+
+void AudioEngine::advanceMidiEvents(double dtSec) {
+    if (!midiPlaying_ || midiPaused_ || !activeMidiSong_ || activeMidiSong_->events.empty()) {
+        return;
+    }
+
+    if (midiWaitingForUser_) {
+        targetWaitSec_ += dtSec;
+        return;
+    }
+
+    const auto& evs = activeMidiSong_->events;
+    midiTimeSec_ += dtSec * midiSpeed_;
+
+    while (midiCursor_ < evs.size() && evs[midiCursor_].timeSec <= midiTimeSec_) {
+        const auto& ev = evs[midiCursor_];
+        if (ev.type == 0xC0u) {
+            midiPrograms_[ev.channel & 0x0Fu] = ev.data1 & 0x7Fu;
+            ++midiCursor_;
+        } else if (ev.type == 0x80u) {
+            midiOpl_.noteOff(ev.channel, ev.data1);
+            auto& arr = (ev.channel == 1 || ev.channel == 9 || ev.data1 < 55) ? midiBassCount_ : midiActiveCount_;
+            if (arr[ev.data1] > 0) --arr[ev.data1];
+            ++midiCursor_;
+        } else if (ev.type == 0x90u) {
+            if (midiMode_ == MidiPlayMode::LearnWait && ev.channel != 9) {
+                // Group all simultaneous melodic NoteOn events (within 25ms) as the exact chord target
+                const double groupTime = ev.timeSec;
+                targetNotes_.fill(false);
+                targetChordCount_ = 0;
+                int maxNote = -1;
+                while (midiCursor_ < evs.size() && evs[midiCursor_].timeSec <= groupTime + 0.025) {
+                    const auto& gev = evs[midiCursor_];
+                    if (gev.type == 0x90u && gev.channel != 9) {
+                        if (targetChordCount_ < targetChordEvents_.size()) {
+                            targetChordEvents_[targetChordCount_++] = gev;
+                        }
+                        maxNote = std::max(maxNote, static_cast<int>(gev.data1 & 0x7Fu));
+                    } else if (gev.type == 0xC0u) {
+                        midiPrograms_[gev.channel & 0x0Fu] = gev.data1 & 0x7Fu;
+                    } else if (gev.type == 0x80u) {
+                        midiOpl_.noteOff(gev.channel, gev.data1);
+                        auto& arr = (ev.channel == 1 || ev.channel == 9 || gev.data1 < 55) ? midiBassCount_ : midiActiveCount_;
+                        if (arr[gev.data1] > 0) --arr[gev.data1];
+                    }
+                    ++midiCursor_;
+                }
+                // Keep target keys within 15 semitones of the top note so chords are always playable on QWERTY
+                for (size_t k = 0; k < targetChordCount_; ++k) {
+                    const int n = static_cast<int>(targetChordEvents_[k].data1 & 0x7Fu);
+                    if (maxNote < 0 || n >= maxNote - 15) {
+                        targetNotes_[static_cast<size_t>(n)] = true;
+                        midiLastNote_.store(n, std::memory_order_relaxed);
+                    }
+                }
+                midiWaitingForUser_ = true;
+                targetWaitSec_ = 0.0;
+                midiTimeSec_ = groupTime;
+                break;
+            }
+
+            int patch = midiPrograms_[ev.channel & 0x0Fu];
+            bool playOnOpl = true;
+            if (midiUseSelected_) {
+                if (audioParams_.synthMode == SynthEngineMode::AdLibOPL2) {
+                    if (audioParams_.oplPatchIndex >= 128) {
+                        // User selected a Drum patch -> override Channel 10 drums, keep melody
+                        if (ev.channel == 9) {
+                            patch = audioParams_.oplPatchIndex;
+                        }
+                    } else if (ev.channel != 9) {
+                        // User selected a melodic AdLib patch -> override melody, keep Channel 10 drums
+                        patch = audioParams_.oplPatchIndex;
+                    }
+                } else if (ev.channel != 9) {
+                    // User selected Chiptune or Robot Voice -> play melody on SynthVoice with FX
+                    playOnOpl = false;
+                    const float noteHz = 440.0f * std::pow(2.0f, static_cast<float>(static_cast<int>(ev.data1) - 69) / 12.0f);
+                    const float prevF = std::max(20.0f, audioParams_.get(ParamId::Frequency));
+                    const float ratio = noteHz / prevF;
+                    SynthParams noteParams = audioParams_;
+                    noteParams.set(ParamId::Frequency, noteHz);
+                    if (std::abs(noteParams.get(ParamId::PitchSweep)) >= 1.0f) {
+                        noteParams.set(ParamId::PitchStart, std::clamp(noteParams.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+                        noteParams.set(ParamId::PitchEnd, std::clamp(noteParams.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+                    } else {
+                        noteParams.set(ParamId::PitchStart, noteHz);
+                        noteParams.set(ParamId::PitchEnd, noteHz);
+                    }
+                    voice_.trigger(noteParams, true);
+                    rtPlaying_ = true;
+                    rtPaused_ = false;
+                }
+            }
+            if (playOnOpl) {
+                midiOpl_.noteOn(ev.channel, patch, ev.data1, ev.data2);
+            }
+            auto& arr = (ev.channel == 1 || ev.channel == 9 || ev.data1 < 55) ? midiBassCount_ : midiActiveCount_;
+            if (arr[ev.data1] < 250) ++arr[ev.data1];
+            if (ev.channel != 9) {
+                midiLastNote_.store(ev.data1, std::memory_order_relaxed);
+            }
+            ++midiCursor_;
+        } else {
+            ++midiCursor_;
+        }
+    }
+
+    if (!midiWaitingForUser_ && midiCursor_ >= evs.size()) {
+        if (loopEnabled_.load(std::memory_order_relaxed)) {
+            midiOpl_.allNotesOff();
+            midiActiveCount_.fill(0);
+            midiBassCount_.fill(0);
+            midiTimeSec_ = 0.0;
+            midiCursor_ = 0;
+        } else {
+            midiPlaying_ = false;
+            midiOpl_.allNotesOff();
+            midiActiveCount_.fill(0);
+            midiBassCount_.fill(0);
+        }
+    }
+}
+
+void AudioEngine::copyScopeSamples(float* dest, size_t count) const {
+    const size_t n = std::min(count, kScopeSize);
+    const uint32_t wp = scopeWritePos_.load(std::memory_order_relaxed);
+    const size_t start = (static_cast<size_t>(wp) + kScopeSize - n) % kScopeSize;
+    for (size_t i = 0; i < n; ++i) {
+        dest[i] = scopeRing_[(start + i) % kScopeSize];
+    }
+}
+
+void AudioEngine::dataCallback(ma_device* pDevice, void* pOutput, const void* /*pInput*/, ma_uint32 frameCount) {
+    auto* self = static_cast<AudioEngine*>(pDevice->pUserData);
+    auto* out = static_cast<float*>(pOutput);
+    if (!self || !out) return;
+    self->processAudioCallback(out, frameCount);
+}
+
+// STRICTLY REAL-TIME SAFE: zero allocations, zero locks, zero I/O, zero UI calls
+void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
+    // 1. Consume latest lock-free parameter snapshot
+    if (paramBridge_.consume(audioParams_)) {
+        voice_.updateTargetParams(audioParams_);
+    }
+
+    // 2. Drain lock-free command queue
+    AudioCmd cmd{};
+    while (cmdQueue_.pop(cmd)) {
+        switch (cmd.type) {
+            case CmdType::Play:
+                if (rtPaused_ && voice_.isActive()) {
+                    rtPaused_ = false;
+                    rtPlaying_ = true;
+                } else {
+                    voice_.trigger(audioParams_, true);
+                    rtPlaying_ = true;
+                    rtPaused_ = false;
+                }
+                break;
+            case CmdType::Restart:
+            case CmdType::Preview:
+                voice_.trigger(audioParams_, true);
+                rtPlaying_ = true;
+                rtPaused_ = false;
+                break;
+            case CmdType::Pause:
+                if (rtPlaying_) {
+                    rtPaused_ = !rtPaused_;
+                }
+                break;
+            case CmdType::Stop:
+                voice_.stop();
+                rtPlaying_ = false;
+                rtPaused_ = false;
+                break;
+            case CmdType::Seek:
+                if (!voice_.isActive()) {
+                    voice_.trigger(audioParams_, true);
+                }
+                voice_.seek(cmd.value);
+                break;
+            case CmdType::TestTone:
+                testToneRemaining_ = static_cast<uint32_t>(sampleRate_ * 0.45);
+                testTonePhase_ = 0.0;
+                break;
+            case CmdType::MidiLoad: {
+                const size_t idx = static_cast<size_t>(std::max(0.0, cmd.value));
+                if (idx < loadedSongs_.size()) {
+                    activeMidiSong_ = loadedSongs_[idx].get();
+                    midiPlaying_ = false;
+                    midiPaused_ = false;
+                    midiWaitingForUser_ = false;
+                    midiUseSelected_ = false;
+                    midiUseSelectedAtomic_.store(false, std::memory_order_relaxed);
+                    midiTimeSec_ = 0.0;
+                    midiCursor_ = 0;
+                    midiPrograms_.fill(0);
+                    midiActiveCount_.fill(0);
+                    midiBassCount_.fill(0);
+                    targetNotes_.fill(false);
+                    heldLearnNotes_.fill(false);
+                    targetChordCount_ = 0;
+                    midiOpl_.allNotesOff();
+                    learnHits_.store(0, std::memory_order_relaxed);
+                    learnMisses_.store(0, std::memory_order_relaxed);
+                    learnStreak_.store(0, std::memory_order_relaxed);
+                    learnLastTimingMs_.store(0, std::memory_order_relaxed);
+                }
+                break;
+            }
+            case CmdType::MidiPlay:
+                if (activeMidiSong_ && !activeMidiSong_->events.empty()) {
+                    if (midiPaused_) {
+                        midiPaused_ = false;
+                        midiPlaying_ = true;
+                    } else {
+                        midiOpl_.reset();
+                        midiPrograms_.fill(0);
+                        midiActiveCount_.fill(0);
+                        midiBassCount_.fill(0);
+                        targetNotes_.fill(false);
+                        heldLearnNotes_.fill(false);
+                        targetChordCount_ = 0;
+                        midiTimeSec_ = 0.0;
+                        midiCursor_ = 0;
+                        midiWaitingForUser_ = false;
+                        midiPlaying_ = true;
+                        midiPaused_ = false;
+                        learnHits_.store(0, std::memory_order_relaxed);
+                        learnMisses_.store(0, std::memory_order_relaxed);
+                        learnStreak_.store(0, std::memory_order_relaxed);
+                    }
+                }
+                break;
+            case CmdType::MidiStop:
+                midiPlaying_ = false;
+                midiPaused_ = false;
+                midiWaitingForUser_ = false;
+                midiTimeSec_ = 0.0;
+                midiCursor_ = 0;
+                midiActiveCount_.fill(0);
+                midiBassCount_.fill(0);
+                targetNotes_.fill(false);
+                heldLearnNotes_.fill(false);
+                targetChordCount_ = 0;
+                midiOpl_.allNotesOff();
+                break;
+            case CmdType::MidiPause:
+                if (midiPlaying_) midiPaused_ = !midiPaused_;
+                break;
+            case CmdType::MidiSetMode:
+                midiMode_ = (static_cast<int>(cmd.value) == 1) ? MidiPlayMode::LearnWait : MidiPlayMode::AutoPlay;
+                midiModeAtomic_.store(static_cast<int>(midiMode_), std::memory_order_relaxed);
+                if (midiMode_ == MidiPlayMode::AutoPlay) {
+                    midiWaitingForUser_ = false;
+                    targetNotes_.fill(false);
+                }
+                break;
+            case CmdType::MidiSetSpeed:
+                midiSpeed_ = std::clamp(cmd.value, 0.25, 2.0);
+                break;
+            case CmdType::MidiSeek:
+                if (activeMidiSong_ && !activeMidiSong_->events.empty()) {
+                    midiOpl_.allNotesOff();
+                    midiActiveCount_.fill(0);
+                    midiBassCount_.fill(0);
+                    targetNotes_.fill(false);
+                    heldLearnNotes_.fill(false);
+                    targetChordCount_ = 0;
+                    midiWaitingForUser_ = false;
+                    midiPrograms_.fill(0);
+                    midiTimeSec_ = std::clamp(cmd.value, 0.0, activeMidiSong_->durationSec);
+                    midiCursor_ = 0;
+                    const auto& evs = activeMidiSong_->events;
+                    while (midiCursor_ < evs.size() && evs[midiCursor_].timeSec < midiTimeSec_) {
+                        if (evs[midiCursor_].type == 0xC0u) {
+                            midiPrograms_[evs[midiCursor_].channel & 0x0Fu] = evs[midiCursor_].data1 & 0x7Fu;
+                        }
+                        ++midiCursor_;
+                    }
+                }
+                break;
+            case CmdType::MidiSetVoiceOverride:
+                midiUseSelected_ = (cmd.value > 0.5);
+                midiUseSelectedAtomic_.store(midiUseSelected_, std::memory_order_relaxed);
+                break;
+            case CmdType::LiveNote: {
+                // Used in AutoPlay / Jam mode
+                break;
+            }
+            case CmdType::LearnKeyState: {
+                const int raw = static_cast<int>(std::llround(cmd.value));
+                const bool down = (raw >= 1000);
+                const int note = std::clamp(down ? (raw - 1000) : raw, 0, 127);
+                heldLearnNotes_[static_cast<size_t>(note)] = down;
+
+                if (down && midiPlaying_ && midiMode_ == MidiPlayMode::LearnWait && midiWaitingForUser_) {
+                    if (!targetNotes_[static_cast<size_t>(note)]) {
+                        // Wrong key pressed: no sound output, do not advance
+                        learnMisses_.fetch_add(1, std::memory_order_relaxed);
+                        learnStreak_.store(0, std::memory_order_relaxed);
+                        break;
+                    }
+
+                    // Check if heldLearnNotes_ exactly matches targetNotes_ (all target keys held together, no extras)
+                    bool exactMatch = true;
+                    for (int m = 0; m < 128; ++m) {
+                        if (heldLearnNotes_[static_cast<size_t>(m)] != targetNotes_[static_cast<size_t>(m)]) {
+                            exactMatch = false;
+                            break;
+                        }
+                    }
+
+                    if (exactMatch) {
+                        for (size_t k = 0; k < targetChordCount_; ++k) {
+                            const auto& cev = targetChordEvents_[k];
+                            int patch = midiPrograms_[cev.channel & 0x0Fu];
+                            bool playOnOpl = true;
+                            if (midiUseSelected_) {
+                                if (audioParams_.synthMode == SynthEngineMode::AdLibOPL2) {
+                                    if (audioParams_.oplPatchIndex < 128) patch = audioParams_.oplPatchIndex;
+                                } else {
+                                    playOnOpl = false;
+                                    const float noteHz = 440.0f * std::pow(2.0f, static_cast<float>(static_cast<int>(cev.data1) - 69) / 12.0f);
+                                    const float prevF = std::max(20.0f, audioParams_.get(ParamId::Frequency));
+                                    const float ratio = noteHz / prevF;
+                                    SynthParams np = audioParams_;
+                                    np.set(ParamId::Frequency, noteHz);
+                                    if (std::abs(np.get(ParamId::PitchSweep)) >= 1.0f) {
+                                        np.set(ParamId::PitchStart, std::clamp(np.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+                                        np.set(ParamId::PitchEnd, std::clamp(np.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+                                    } else {
+                                        np.set(ParamId::PitchStart, noteHz);
+                                        np.set(ParamId::PitchEnd, noteHz);
+                                    }
+                                    voice_.trigger(np, true);
+                                    rtPlaying_ = true;
+                                    rtPaused_ = false;
+                                }
+                            }
+                            if (playOnOpl) {
+                                midiOpl_.noteOn(cev.channel, patch, cev.data1, cev.data2);
+                            }
+                            auto& arr = (cev.channel == 1 || cev.data1 < 55) ? midiBassCount_ : midiActiveCount_;
+                            if (arr[cev.data1] < 250) ++arr[cev.data1];
+                        }
+
+                        learnHits_.fetch_add(1, std::memory_order_relaxed);
+                        learnStreak_.fetch_add(1, std::memory_order_relaxed);
+                        learnLastTimingMs_.store(static_cast<int>(std::llround(targetWaitSec_ * 1000.0)), std::memory_order_relaxed);
+                        targetNotes_.fill(false);
+                        targetChordCount_ = 0;
+                        midiWaitingForUser_ = false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // 3. Render active voice or silence
+    const bool loop = loopEnabled_.load(std::memory_order_relaxed);
+    if (rtPlaying_ && !rtPaused_) {
+        voice_.renderStereo(outInterleaved, frames, loop);
+        if (!voice_.isActive()) {
+            rtPlaying_ = false;
+        }
+    } else {
+        std::memset(outInterleaved, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
+    }
+
+    // 3b. Advance MIDI sequencer & mix 18-channel OPL3 MIDI output
+    if (midiPlaying_ && !midiPaused_) {
+        const double dt = static_cast<double>(frames) / static_cast<double>(std::max(8000, sampleRate_));
+        advanceMidiEvents(dt);
+        for (uint32_t i = 0; i < frames; ++i) {
+            float ml = 0.0f, mr = 0.0f;
+            midiOpl_.renderSample(ml, mr);
+            outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + ml * 0.85f, -0.988f, 0.988f);
+            outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + mr * 0.85f, -0.988f, 0.988f);
+        }
+    }
+    updateNoteBitmasks();
+
+    // 4. Optional Audio Device Test Tone (440 Hz clean sine ping with envelope)
+    if (testToneRemaining_ > 0) {
+        const double inc = 440.0 / static_cast<double>(sampleRate_);
+        for (uint32_t i = 0; i < frames && testToneRemaining_ > 0; ++i, --testToneRemaining_) {
+            const float env = std::min(1.0f, static_cast<float>(testToneRemaining_) / (sampleRate_ * 0.08f));
+            const float s = static_cast<float>(std::sin(kTwoPi * testTonePhase_)) * 0.28f * env;
+            testTonePhase_ += inc;
+            if (testTonePhase_ >= 1.0) testTonePhase_ -= 1.0;
+            outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + s, -0.988f, 0.988f);
+            outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + s, -0.988f, 0.988f);
+        }
+    }
+
+    // 5. Update lock-free telemetry meters & oscilloscope ring
+    float pkL = 0.0f, pkR = 0.0f;
+    float sumSqL = 0.0f, sumSqR = 0.0f;
+    uint32_t wp = scopeWritePos_.load(std::memory_order_relaxed);
+
+    for (uint32_t i = 0; i < frames; ++i) {
+        const float l = outInterleaved[i * 2];
+        const float r = outInterleaved[i * 2 + 1];
+        pkL = std::max(pkL, std::abs(l));
+        pkR = std::max(pkR, std::abs(r));
+        sumSqL += l * l;
+        sumSqR += r * r;
+        scopeRing_[wp] = 0.5f * (l + r);
+        wp = (wp + 1u) % static_cast<uint32_t>(kScopeSize);
+    }
+
+    scopeWritePos_.store(wp, std::memory_order_relaxed);
+    const float invN = (frames > 0) ? (1.0f / static_cast<float>(frames)) : 0.0f;
+    peakL_.store(pkL, std::memory_order_relaxed);
+    peakR_.store(pkR, std::memory_order_relaxed);
+    rmsL_.store(std::sqrt(sumSqL * invN), std::memory_order_relaxed);
+    rmsR_.store(std::sqrt(sumSqR * invN), std::memory_order_relaxed);
+    isPlaying_.store(rtPlaying_, std::memory_order_relaxed);
+    isPaused_.store(rtPaused_, std::memory_order_relaxed);
+    playbackPositionSec_.store(voice_.positionSec(), std::memory_order_relaxed);
+    midiIsPlaying_.store(midiPlaying_, std::memory_order_relaxed);
+    midiIsPaused_.store(midiPaused_, std::memory_order_relaxed);
+    midiWaiting_.store(midiWaitingForUser_, std::memory_order_relaxed);
+    midiPositionSec_.store(midiTimeSec_, std::memory_order_relaxed);
+}
+
+} // namespace pw

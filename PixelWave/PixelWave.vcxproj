@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{4fc73751-5506-4d09-b7a4-badd49602b85}</ProjectGuid>
+    <RootNamespace>PixelWave</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;NOMINMAX;WIN32_LEAN_AND_MEAN;PIXELWAVE_USE_SHINE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)build\_deps\miniaudio-src;$(ProjectDir)build\_deps\nuked_opl3-src;$(ProjectDir)build\_deps\nlohmann_json-src\include;$(ProjectDir)build\_deps\glfw-src\include;$(ProjectDir)build\_deps\imgui-src;$(ProjectDir)build\_deps\imgui-src\backends;$(ProjectDir)build\_deps\shine-src\src\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;NOMINMAX;WIN32_LEAN_AND_MEAN;PIXELWAVE_USE_SHINE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)build\_deps\miniaudio-src;$(ProjectDir)build\_deps\nuked_opl3-src;$(ProjectDir)build\_deps\nlohmann_json-src\include;$(ProjectDir)build\_deps\glfw-src\include;$(ProjectDir)build\_deps\imgui-src;$(ProjectDir)build\_deps\imgui-src\backends;$(ProjectDir)build\_deps\shine-src\src\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NOMINMAX;WIN32_LEAN_AND_MEAN;PIXELWAVE_USE_SHINE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)build\_deps\miniaudio-src;$(ProjectDir)build\_deps\nuked_opl3-src;$(ProjectDir)build\_deps\nlohmann_json-src\include;$(ProjectDir)build\_deps\glfw-src\include;$(ProjectDir)build\_deps\imgui-src;$(ProjectDir)build\_deps\imgui-src\backends;$(ProjectDir)build\_deps\shine-src\src\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(ProjectDir)build\Debug;$(ProjectDir)build\_deps\glfw-build\src\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>imgui_lib.lib;glfw3.lib;shine_static.lib;nuked_opl3_lib.lib;opengl32.lib;d3d11.lib;dxgi.lib;winmm.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NOMINMAX;WIN32_LEAN_AND_MEAN;PIXELWAVE_USE_SHINE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)build\_deps\miniaudio-src;$(ProjectDir)build\_deps\nuked_opl3-src;$(ProjectDir)build\_deps\nlohmann_json-src\include;$(ProjectDir)build\_deps\glfw-src\include;$(ProjectDir)build\_deps\imgui-src;$(ProjectDir)build\_deps\imgui-src\backends;$(ProjectDir)build\_deps\shine-src\src\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(ProjectDir)build\Release;$(ProjectDir)build\_deps\glfw-build\src\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>imgui_lib.lib;glfw3.lib;shine_static.lib;nuked_opl3_lib.lib;opengl32.lib;d3d11.lib;dxgi.lib;winmm.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="AdLibSynth.hpp" />
+    <ClInclude Include="Application.hpp" />
+    <ClInclude Include="AudioEngine.hpp" />
+    <ClInclude Include="AudioExporter.hpp" />
+    <ClInclude Include="BuiltinPresets.hpp" />
+    <ClInclude Include="Effects.hpp" />
+    <ClInclude Include="Envelope.hpp" />
+    <ClInclude Include="Filter.hpp" />
+    <ClInclude Include="MidiPlayer.hpp" />
+    <ClInclude Include="Modulation.hpp" />
+    <ClInclude Include="NoiseGenerator.hpp" />
+    <ClInclude Include="Oscillator.hpp" />
+    <ClInclude Include="PresetManager.hpp" />
+    <ClInclude Include="ProjectManager.hpp" />
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="RobotVoiceSynth.hpp" />
+    <ClInclude Include="Settings.hpp" />
+    <ClInclude Include="SynthParams.hpp" />
+    <ClInclude Include="UI.hpp" />
+    <ClInclude Include="WaveformGenerator.hpp" />
+    <ClInclude Include="WaveformRenderer.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AdLibSynth.cpp" />
+    <ClCompile Include="Application.cpp" />
+    <ClCompile Include="AudioEngine.cpp" />
+    <ClCompile Include="AudioExporter.cpp" />
+    <ClCompile Include="Effects.cpp" />
+    <ClCompile Include="Envelope.cpp" />
+    <ClCompile Include="Filter.cpp" />
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="MidiPlayer.cpp" />
+    <ClCompile Include="MiniaudioImpl.cpp" />
+    <ClCompile Include="Modulation.cpp" />
+    <ClCompile Include="NoiseGenerator.cpp" />
+    <ClCompile Include="Oscillator.cpp" />
+    <ClCompile Include="PresetManager.cpp" />
+    <ClCompile Include="ProjectManager.cpp" />
+    <ClCompile Include="RobotVoiceSynth.cpp" />
+    <ClCompile Include="Settings.cpp" />
+    <ClCompile Include="UI.cpp" />
+    <ClCompile Include="WaveformGenerator.cpp" />
+    <ClCompile Include="WaveformRenderer.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="PixelWave.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="..\qqq.ico" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

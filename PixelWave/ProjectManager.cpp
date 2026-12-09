@@ -1,0 +1,323 @@
+#include "ProjectManager.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+
+namespace pw {
+
+using json = nlohmann::json;
+
+UndoRedoStack::UndoRedoStack(size_t maxDepth) : maxDepth_(std::max<size_t>(2, maxDepth)) {}
+
+void UndoRedoStack::reset(const SynthParams& initial) {
+    history_.clear();
+    history_.push_back(initial);
+    cursor_ = 0;
+}
+
+void UndoRedoStack::push(const SynthParams& state) {
+    if (!history_.empty() && history_[cursor_] == state) return;
+    if (cursor_ + 1 < history_.size()) {
+        history_.erase(history_.begin() + static_cast<std::ptrdiff_t>(cursor_ + 1), history_.end());
+    }
+    history_.push_back(state);
+    if (history_.size() > maxDepth_) {
+        history_.erase(history_.begin());
+    }
+    cursor_ = history_.size() - 1;
+}
+
+bool UndoRedoStack::canUndo() const {
+    return cursor_ > 0 && cursor_ < history_.size();
+}
+
+bool UndoRedoStack::canRedo() const {
+    return !history_.empty() && cursor_ + 1 < history_.size();
+}
+
+bool UndoRedoStack::undo(SynthParams& outState) {
+    if (!canUndo()) return false;
+    --cursor_;
+    outState = history_[cursor_];
+    return true;
+}
+
+bool UndoRedoStack::redo(SynthParams& outState) {
+    if (!canRedo()) return false;
+    ++cursor_;
+    outState = history_[cursor_];
+    return true;
+}
+
+static json paramsToJson(const SynthParams& params) {
+    json j;
+    j["synth_mode"] = static_cast<int>(params.synthMode);
+    j["opl_patch_index"] = params.oplPatchIndex;
+    j["robot_preset_type"] = params.robotPresetType;
+    j["robot_formant_shift"] = params.robotFormantShift;
+    j["robot_buzz"] = params.robotBuzz;
+    j["robot_ring_mod"] = params.robotRingMod;
+    j["primary_waveform"] = static_cast<int>(params.primaryWaveform);
+    j["secondary_waveform"] = static_cast<int>(params.secondaryWaveform);
+    j["osc_hard_sync"] = params.oscHardSync;
+    j["fm_index"] = params.fmIndex;
+    j["harmonic_boost"] = params.harmonicBoost;
+
+    json pObj = json::object();
+    const auto& table = getParamMetaTable();
+    for (int i = 0; i < kParamCount; ++i) {
+        pObj[table[static_cast<size_t>(i)].key] = params.values[static_cast<size_t>(i)];
+    }
+    j["modulation"] = std::move(pObj);
+
+    json cw = json::array();
+    for (float s : params.customWave) cw.push_back(s);
+    j["custom_wave"] = std::move(cw);
+    return j;
+}
+
+static bool paramsFromJson(const json& j, SynthParams& out, std::string* errOut) {
+    if (!j.is_object()) {
+        if (errOut) *errOut = "Parameter block must be a JSON object.";
+        return false;
+    }
+    if (!j.contains("modulation") || !j["modulation"].is_object()) {
+        if (errOut) *errOut = "Missing or invalid 'modulation' object.";
+        return false;
+    }
+
+    SynthParams loaded;
+    loaded.resetDefaults();
+
+    if (j.contains("synth_mode") && j["synth_mode"].is_number_integer()) {
+        int sm = j["synth_mode"].get<int>();
+        if (sm >= 0 && sm < static_cast<int>(SynthEngineMode::Count)) {
+            loaded.synthMode = static_cast<SynthEngineMode>(sm);
+        }
+    }
+    if (j.contains("opl_patch_index") && j["opl_patch_index"].is_number_integer()) {
+        loaded.oplPatchIndex = j["opl_patch_index"].get<int>();
+    }
+    if (j.contains("robot_preset_type") && j["robot_preset_type"].is_number_integer()) {
+        loaded.robotPresetType = j["robot_preset_type"].get<int>();
+    }
+    if (j.contains("robot_formant_shift") && j["robot_formant_shift"].is_number()) {
+        loaded.robotFormantShift = j["robot_formant_shift"].get<float>();
+    }
+    if (j.contains("robot_buzz") && j["robot_buzz"].is_number()) {
+        loaded.robotBuzz = j["robot_buzz"].get<float>();
+    }
+    if (j.contains("robot_ring_mod") && j["robot_ring_mod"].is_number()) {
+        loaded.robotRingMod = j["robot_ring_mod"].get<float>();
+    }
+
+    if (j.contains("primary_waveform")) {
+        if (!j["primary_waveform"].is_number_integer()) {
+            if (errOut) *errOut = "'primary_waveform' must be an integer.";
+            return false;
+        }
+        int w = j["primary_waveform"].get<int>();
+        if (w < 0 || w >= static_cast<int>(WaveformType::Count)) {
+            if (errOut) *errOut = "'primary_waveform' out of valid waveform range.";
+            return false;
+        }
+        loaded.primaryWaveform = static_cast<WaveformType>(w);
+    }
+
+    if (j.contains("secondary_waveform")) {
+        if (!j["secondary_waveform"].is_number_integer()) {
+            if (errOut) *errOut = "'secondary_waveform' must be an integer.";
+            return false;
+        }
+        int w = j["secondary_waveform"].get<int>();
+        if (w < 0 || w >= static_cast<int>(WaveformType::Count)) {
+            if (errOut) *errOut = "'secondary_waveform' out of valid waveform range.";
+            return false;
+        }
+        loaded.secondaryWaveform = static_cast<WaveformType>(w);
+    }
+
+    if (j.contains("osc_hard_sync")) {
+        if (!j["osc_hard_sync"].is_boolean()) {
+            if (errOut) *errOut = "'osc_hard_sync' must be boolean.";
+            return false;
+        }
+        loaded.oscHardSync = j["osc_hard_sync"].get<bool>();
+    }
+    if (j.contains("fm_index") && j["fm_index"].is_number()) {
+        loaded.fmIndex = j["fm_index"].get<float>();
+    }
+    if (j.contains("harmonic_boost") && j["harmonic_boost"].is_number()) {
+        loaded.harmonicBoost = j["harmonic_boost"].get<float>();
+    }
+
+    const auto& mod = j["modulation"];
+    const auto& table = getParamMetaTable();
+    for (int i = 0; i < kParamCount; ++i) {
+        const auto& m = table[static_cast<size_t>(i)];
+        if (mod.contains(m.key)) {
+            if (!mod[m.key].is_number()) {
+                if (errOut) *errOut = std::string("Parameter '") + m.key + "' must be numeric.";
+                return false;
+            }
+            const float val = mod[m.key].get<float>();
+            if (!std::isfinite(val)) {
+                if (errOut) *errOut = std::string("Parameter '") + m.key + "' is non-finite.";
+                return false;
+            }
+            loaded.set(m.id, val);
+        }
+    }
+
+    if (j.contains("custom_wave")) {
+        if (!j["custom_wave"].is_array() || j["custom_wave"].size() != static_cast<size_t>(kCustomWaveSize)) {
+            if (errOut) *errOut = "'custom_wave' must be an array of 64 floats.";
+            return false;
+        }
+        for (size_t i = 0; i < static_cast<size_t>(kCustomWaveSize); ++i) {
+            if (!j["custom_wave"][i].is_number()) {
+                if (errOut) *errOut = "'custom_wave' contains non-numeric entry.";
+                return false;
+            }
+            loaded.customWave[i] = j["custom_wave"][i].get<float>();
+        }
+    }
+
+    loaded.clampAll();
+    out = loaded;
+    return true;
+}
+
+std::string ProjectManager::synthParamsToJsonString(const SynthParams& params) {
+    return paramsToJson(params).dump(2);
+}
+
+bool ProjectManager::synthParamsFromJsonString(const std::string& jsonText, SynthParams& outParams, std::string* errOut) {
+    try {
+        json j = json::parse(jsonText);
+        return paramsFromJson(j, outParams, errOut);
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = e.what();
+        return false;
+    }
+}
+
+bool ProjectManager::validateProjectJson(const std::string& jsonText, std::string* errOut) {
+    try {
+        json root = json::parse(jsonText);
+        if (!root.is_object()) {
+            if (errOut) *errOut = "Project JSON root is not an object.";
+            return false;
+        }
+        if (root.value("application", "") != "PixelWave Studio") {
+            if (errOut) *errOut = "File is not a valid PixelWave Studio project (missing 'application' header).";
+            return false;
+        }
+        if (!root.contains("schema_version") || !root["schema_version"].is_number_integer()) {
+            if (errOut) *errOut = "Missing valid integer 'schema_version'.";
+            return false;
+        }
+        if (!root.contains("synth") || !root["synth"].is_object()) {
+            if (errOut) *errOut = "Missing 'synth' configuration section.";
+            return false;
+        }
+        SynthParams dummy;
+        return paramsFromJson(root["synth"], dummy, errOut);
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = std::string("JSON parse error: ") + e.what();
+        return false;
+    }
+}
+
+bool ProjectManager::saveProject(const ProjectData& project, const std::string& filePath, std::string* errOut) {
+    try {
+        json root;
+        root["application"] = "PixelWave Studio";
+        root["schema_version"] = 1;
+        root["project_name"] = project.name;
+        root["active_preset"] = project.activePresetName;
+        root["synth"] = paramsToJson(project.params);
+
+        json exp;
+        exp["output_dir"] = project.exportSettings.outputDir;
+        exp["filename"] = project.exportSettings.filename;
+        exp["format"] = (project.exportSettings.format == ExportFormat::MP3) ? "mp3" : "wav";
+        exp["sample_rate"] = project.exportSettings.sampleRate;
+        exp["bit_depth"] = static_cast<int>(project.exportSettings.bitDepth);
+        exp["mp3_bitrate"] = project.exportSettings.mp3Bitrate;
+        exp["channels"] = project.exportSettings.channels;
+        root["export"] = std::move(exp);
+
+        const std::filesystem::path p(filePath);
+        if (p.has_parent_path()) {
+            std::filesystem::create_directories(p.parent_path());
+        }
+
+        std::ofstream ofs(filePath);
+        if (!ofs) {
+            if (errOut) *errOut = "Cannot open file for writing: " + filePath;
+            return false;
+        }
+        ofs << root.dump(2);
+        if (!ofs.good()) {
+            if (errOut) *errOut = "Write failed for project file: " + filePath;
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = e.what();
+        return false;
+    }
+}
+
+bool ProjectManager::loadProject(const std::string& filePath, ProjectData& outProject, std::string* errOut) {
+    try {
+        if (!std::filesystem::exists(filePath)) {
+            if (errOut) *errOut = "Project file does not exist: " + filePath;
+            return false;
+        }
+        std::ifstream ifs(filePath);
+        if (!ifs) {
+            if (errOut) *errOut = "Failed to open project file: " + filePath;
+            return false;
+        }
+        const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        if (!validateProjectJson(content, errOut)) {
+            return false;
+        }
+
+        json root = json::parse(content);
+        ProjectData loaded;
+        loaded.filePath = filePath;
+        loaded.name = root.value("project_name", "Loaded Project");
+        loaded.activePresetName = root.value("active_preset", "");
+
+        if (!paramsFromJson(root["synth"], loaded.params, errOut)) {
+            return false;
+        }
+
+        if (root.contains("export") && root["export"].is_object()) {
+            const auto& exp = root["export"];
+            loaded.exportSettings.outputDir = exp.value("output_dir", ".");
+            loaded.exportSettings.filename = exp.value("filename", "pixelwave_sfx");
+            loaded.exportSettings.format = (exp.value("format", "wav") == "mp3") ? ExportFormat::MP3 : ExportFormat::WAV;
+            int sr = exp.value("sample_rate", 48000);
+            loaded.exportSettings.sampleRate = (sr == 44100 || sr == 48000 || sr == 96000) ? sr : 48000;
+            int bd = exp.value("bit_depth", 16);
+            loaded.exportSettings.bitDepth = (bd == 24) ? WavBitDepth::PCM24 : ((bd == 32) ? WavBitDepth::Float32 : WavBitDepth::PCM16);
+            int br = exp.value("mp3_bitrate", 192);
+            loaded.exportSettings.mp3Bitrate = (br == 128 || br == 192 || br == 256 || br == 320) ? br : 192;
+            loaded.exportSettings.channels = (exp.value("channels", 2) == 1) ? 1 : 2;
+        }
+
+        outProject = std::move(loaded);
+        return true;
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = std::string("Project load failed: ") + e.what();
+        return false;
+    }
+}
+
+} // namespace pw

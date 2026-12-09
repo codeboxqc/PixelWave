@@ -1,0 +1,156 @@
+﻿  Application.cpp
+E:\c-2026\PixelWave\PixelWave\AudioEngine.hpp(11,10): error C1083: Cannot open include file: 'miniaudio.h': No such file or directory
+  (compiling source file 'Application.cpp')
+  
+  AudioEngine.cpp
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(1,1): error C2059: syntax error: 'constant'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(1,5): error C2059: syntax error: 'constant'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(2,29): error C2039: 'clamp': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(2,55): error C2065: 'params': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(2,66): error C2653: 'ParamId': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(2,75): error C2065: 'SoundDuration': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(2,29): error C3861: 'clamp': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,37): error C2039: 'max': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,41): error C2275: 'size_t': expected an expression instead of a type
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,77): error C2039: 'llround': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,91): error C2065: 'sr': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,77): error C3861: 'llround': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(3,18): error C2737: 'totalFrames': const object must be initialized
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(5,5): error C4430: missing type specifier - int assumed. Note: C++ does not support default-int
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(5,16): error C2146: syntax error: missing ';' before identifier 'voice'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,5): error C3927: '->': trailing return type is not allowed after a non-function declarator
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,10): error C3484: syntax error: expected '->' before the return type
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,11): error C3613: missing return type after '->' ('int' assumed)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,5): error C4430: missing type specifier - int assumed. Note: C++ does not support default-int
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,11): error C2146: syntax error: missing ';' before identifier 'prepare'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,5): error C3927: '->': trailing return type is not allowed after a non-function declarator
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,10): error C3484: syntax error: expected '->' before the return type
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,11): error C3613: missing return type after '->' ('int' assumed)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,5): error C4430: missing type specifier - int assumed. Note: C++ does not support default-int
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,5): error C2086: 'int voice': redefinition
+      E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(6,5):
+      see declaration of 'voice'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(7,11): error C2146: syntax error: missing ';' before identifier 'trigger'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(9,5): error C3927: '->': trailing return type is not allowed after a non-function declarator
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(9,19): error C3484: syntax error: expected '->' before the return type
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(9,20): error C3613: missing return type after '->' ('int' assumed)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(9,5): error C4430: missing type specifier - int assumed. Note: C++ does not support default-int
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(9,20): error C2146: syntax error: missing ';' before identifier 'resize'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(12,10): error C2039: 'array': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(12,10): error C7568: argument list missing after assumed function template 'array'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(15,5): error C2059: syntax error: 'while'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(15,32): error C2143: syntax error: missing ';' before '{'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(15,32): error C2447: '{': missing function header (old-style formal list?)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(30,1): error C2059: syntax error: '}'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(30,1): error C2143: syntax error: missing ';' before '}'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(36,1): error C2653: 'AudioEngine': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(36,28): error C2143: syntax error: missing ';' before '{'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(36,28): error C2447: '{': missing function header (old-style formal list?)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(41,1): error C2653: 'AudioEngine': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(41,15): error C4430: missing type specifier - int assumed. Note: C++ does not support default-int
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(42,5): error C3861: 'shutdown': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(43,1): warning C4508: '{dtor}': function should return a value; 'void' return type assumed
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(45,6): error C2653: 'AudioEngine': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(46,5): error C2065: 'devices_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(47,5): error C2065: 'deviceIds_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(49,10): error C2065: 'contextInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(50,51): error C2065: 'context_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(50,13): error C3861: 'ma_context_init': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(50,64): error C2065: 'MA_SUCCESS': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(51,13): error C2065: 'lastError_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(54,9): error C2065: 'contextInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(57,5): error C2065: 'ma_device_info': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(57,21): error C2065: 'pPlaybackInfos': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(58,5): error C2065: 'ma_uint32': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(58,15): error C2146: syntax error: missing ';' before identifier 'playbackCount'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(58,15): error C2065: 'playbackCount': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(59,33): error C2065: 'context_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(59,44): error C2065: 'pPlaybackInfos': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(59,61): error C2065: 'playbackCount': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(59,9): error C3861: 'ma_context_get_devices': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(59,97): error C2065: 'MA_SUCCESS': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(60,9): error C2065: 'lastError_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,10): error C2065: 'ma_uint32': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,20): error C2146: syntax error: missing ';' before identifier 'i'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,22): error C2143: syntax error: missing ';' before '='
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,22): error C2143: syntax error: missing ')' before '='
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,22): error C2059: syntax error: '='
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,31): error C2065: 'playbackCount': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,44): error C2059: syntax error: ';'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(64,51): error C2143: syntax error: missing ';' before '{'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(67,33): error C2947: expecting '>' to terminate template-argument-list, found '<'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(67,34): error C2628: '' followed by 'int' is illegal (did you forget a ';'?)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(67,37): error C2059: syntax error: '>'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(68,9): error C2065: 'info': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(68,27): error C2065: 'pPlaybackInfos': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(68,42): error C2065: 'i': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(69,9): error C2065: 'devices_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(69,28): error C2065: 'info': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(70,9): error C2065: 'deviceIds_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(70,30): error C2065: 'pPlaybackInfos': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(70,45): error C2065: 'i': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(72,1): error C2059: syntax error: '}'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(72,1): error C2143: syntax error: missing ';' before '}'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(74,6): error C2653: 'AudioEngine': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(74,63): error C2143: syntax error: missing ';' before '{'
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(74,63): error C2447: '{': missing function header (old-style formal list?)
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(129,6): error C2653: 'AudioEngine': is not a class or namespace name
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(130,9): error C2065: 'deviceInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(131,27): error C2065: 'device_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(131,9): error C3861: 'ma_device_uninit': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(132,9): error C2065: 'deviceInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(134,9): error C2065: 'contextInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(135,28): error C2065: 'context_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(135,9): error C3861: 'ma_context_uninit': identifier not found
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(136,9): error C2065: 'contextInitialized_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(138,5): error C2065: 'isPlaying_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(138,34): error C2039: 'memory_order_relaxed': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(138,34): error C2065: 'memory_order_relaxed': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(139,5): error C2065: 'isPaused_': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(139,33): error C2039: 'memory_order_relaxed': is not a member of 'std'
+      E:\c-2026\PixelWave\PixelWave\predefined C++ types (compiler internal)(357,11):
+      see declaration of 'std'
+  
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(139,33): error C2065: 'memory_order_relaxed': undeclared identifier
+E:\c-2026\PixelWave\PixelWave\AudioEngine.cpp(139,33): error C1003: error count exceeds 100; stopping compilation
+  AudioExporter.cpp
+E:\c-2026\PixelWave\PixelWave\AudioEngine.hpp(11,10): error C1083: Cannot open include file: 'miniaudio.h': No such file or directory
+  (compiling source file 'AudioExporter.cpp')
+  
+  Effects.cpp
+  Envelope.cpp
+  Filter.cpp
+  main.cpp
+E:\c-2026\PixelWave\PixelWave\AudioEngine.hpp(11,10): error C1083: Cannot open include file: 'miniaudio.h': No such file or directory
+  (compiling source file 'main.cpp')
+  
+  MiniaudioImpl.cpp
+E:\c-2026\PixelWave\PixelWave\MiniaudioImpl.cpp(2,10): error C1083: Cannot open include file: 'miniaudio.h': No such file or directory
+  Modulation.cpp
+  NoiseGenerator.cpp
+  PresetManager.cpp
+  ProjectManager.cpp
+  Settings.cpp
+  UI.cpp
+E:\c-2026\PixelWave\PixelWave\AudioEngine.hpp(11,10): error C1083: Cannot open include file: 'miniaudio.h': No such file or directory
+  (compiling source file 'UI.cpp')
+  
+  WaveformGenerator.cpp
+  WaveformRenderer.cpp
+  Generating Code...

@@ -1,0 +1,17 @@
+e:\c-2026\PixelWave\PixelWave\Application.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Application.obj
+e:\c-2026\PixelWave\PixelWave\AudioEngine.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\AudioEngine.obj
+e:\c-2026\PixelWave\PixelWave\AudioExporter.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\AudioExporter.obj
+e:\c-2026\PixelWave\PixelWave\Effects.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Effects.obj
+e:\c-2026\PixelWave\PixelWave\Envelope.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Envelope.obj
+e:\c-2026\PixelWave\PixelWave\Filter.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Filter.obj
+e:\c-2026\PixelWave\PixelWave\main.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\main.obj
+e:\c-2026\PixelWave\PixelWave\MiniaudioImpl.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\MiniaudioImpl.obj
+e:\c-2026\PixelWave\PixelWave\Modulation.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Modulation.obj
+e:\c-2026\PixelWave\PixelWave\NoiseGenerator.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\NoiseGenerator.obj
+e:\c-2026\PixelWave\PixelWave\Oscillator.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Oscillator.obj
+e:\c-2026\PixelWave\PixelWave\PresetManager.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\PresetManager.obj
+e:\c-2026\PixelWave\PixelWave\ProjectManager.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\ProjectManager.obj
+e:\c-2026\PixelWave\PixelWave\Settings.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\Settings.obj
+e:\c-2026\PixelWave\PixelWave\UI.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\UI.obj
+e:\c-2026\PixelWave\PixelWave\WaveformGenerator.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\WaveformGenerator.obj
+e:\c-2026\PixelWave\PixelWave\WaveformRenderer.cpp;e:\c-2026\PixelWave\PixelWave\x64\Debug\WaveformRenderer.obj
