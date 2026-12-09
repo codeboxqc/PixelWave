@@ -5,7 +5,8 @@ Welcome to the **PixelWave Studio** Wiki! This guide covers every synth engine, 
 ---
 
 
-[screenshot_009.bmp](https://github.com/user-attachments/files/36110770/screenshot_009.bmp)
+ <img width="1920" height="1080" alt="screenshot_009" src="https://github.com/user-attachments/assets/f07e4971-94c4-4593-9c99-753f3303ec62" />
+
 
 
 ## 1. Sound Engines
