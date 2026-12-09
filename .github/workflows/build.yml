@@ -1,0 +1,26 @@
+name: Build PixelWave
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S PixelWave -B PixelWave/build
+
+      - name: Build Release
+        run: cmake --build PixelWave/build --config Release --target PixelWaveStudio
+
+      - name: Upload PixelWaveStudio.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelWaveStudio-Windows-x64
+          path: PixelWave/build/Release/PixelWaveStudio.exe
