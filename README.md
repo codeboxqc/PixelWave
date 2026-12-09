@@ -4,6 +4,10 @@ Welcome to the **PixelWave Studio** Wiki! This guide covers every synth engine, 
 
 ---
 
+
+[screenshot_009.bmp](https://github.com/user-attachments/files/36110770/screenshot_009.bmp)
+
+
 ## 1. Sound Engines
 
 PixelWave Studio includes **3 selectable synthesis engines** in the left panel (**SYNTH ENGINE & WAVEFORMS**):
