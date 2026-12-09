@@ -3,3 +3,10 @@
 dist/
 build/
 .env
+
+**/x64/
+**/x86/
+**/Debug/
+**/Release/
+*.7z
+*.zip
