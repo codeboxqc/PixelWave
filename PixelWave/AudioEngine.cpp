@@ -20,6 +20,12 @@ void SynthVoice::prepare(double sampleRate) {
     osc_.setSampleRate(sampleRate_);
     adlib_.setSampleRate(sampleRate_);
     robot_.setSampleRate(sampleRate_);
+    sam_.setSampleRate(sampleRate_);
+    ym2612_.setSampleRate(sampleRate_);
+    sid_.setSampleRate(sampleRate_);
+    karplus_.setSampleRate(sampleRate_);
+    wavetable_.setSampleRate(sampleRate_);
+    sampler_.setSampleRate(sampleRate_);
     noise_.setSampleRate(sampleRate_);
     mod_.setSampleRate(sampleRate_);
     filter_.setSampleRate(sampleRate_);
@@ -40,6 +46,19 @@ void SynthVoice::trigger(const SynthParams& params, bool snapSmoothers) {
     adlib_.setSampleRate(sampleRate_);
     robot_.reset();
     robot_.setSampleRate(sampleRate_);
+    sam_.setSampleRate(sampleRate_);
+    sam_.reset();
+    sam_.setText(target_.samText.data(), target_.samSpeed);
+    ym2612_.setSampleRate(sampleRate_);
+    ym2612_.reset(target_.ymPatchIndex);
+    sid_.setSampleRate(sampleRate_);
+    sid_.reset();
+    karplus_.setSampleRate(sampleRate_);
+    wavetable_.setSampleRate(sampleRate_);
+    wavetable_.reset();
+    sampler_.setSampleRate(sampleRate_);
+    sampler_.setSampleBuffer(getGlobalSamplerBuffer());
+    sampler_.reset();
     noise_.reset();
     noise_.setSampleRate(sampleRate_);
     mod_.reset();
@@ -73,8 +92,20 @@ void SynthVoice::trigger(const SynthParams& params, bool snapSmoothers) {
             16.0, 12000.0
         );
         adlib_.trigger(target_.oplPatchIndex, static_cast<float>(initFreq));
+    } else if (target_.synthMode == SynthEngineMode::KarplusString) {
+        const double initFreq = std::clamp(
+            static_cast<double>(target_.get(ParamId::Frequency)) *
+            std::pow(2.0, static_cast<double>(target_.get(ParamId::FineTune)) / 1200.0),
+            30.0, 12000.0
+        );
+        karplus_.trigger(static_cast<float>(initFreq), target_.karplusBright);
     }
     active_ = true;
+}
+
+void SynthVoice::setCustomSampleBuffer(std::shared_ptr<const SamplerBuffer> buf) {
+    sampler_.setSampleBuffer(std::move(buf));
+    sampler_.reset();
 }
 
 void SynthVoice::updateTargetParams(const SynthParams& params) {
@@ -217,8 +248,9 @@ void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
         float right = 0.0f;
         float ringFreq = modPitchHz;
 
+        const double tunedHz = static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(fineTune) / 1200.0);
+
         if (target_.synthMode == SynthEngineMode::AdLibOPL2) {
-            const double tunedHz = static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(fineTune) / 1200.0);
             adlib_.setFrequency(static_cast<float>(tunedHz));
             const auto& eff = envelope_.effective();
             if (t >= std::max(0.0, eff.totalDurationSec - eff.releaseSec)) {
@@ -230,7 +262,6 @@ void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
             left = (oplL + nSample * env) * oplAmp;
             right = (oplR + nSample * env) * oplAmp;
         } else if (target_.synthMode == SynthEngineMode::RobotVoice) {
-            const double tunedHz = static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(fineTune) / 1200.0);
             const float rv = robot_.process(
                 target_.robotPresetType,
                 t,
@@ -242,6 +273,38 @@ void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
             );
             left = (rv + nSample) * amp;
             right = (rv + nSample) * amp;
+        } else if (target_.synthMode == SynthEngineMode::SamTTS) {
+            const float sv = sam_.process(t, static_cast<float>(tunedHz), target_.samMouth, target_.samThroat);
+            left = (sv + nSample) * amp;
+            right = (sv + nSample) * amp;
+        } else if (target_.synthMode == SynthEngineMode::GenesisYM2612) {
+            const auto& eff = envelope_.effective();
+            const bool keyOn = (t < std::max(0.0, eff.totalDurationSec - eff.releaseSec));
+            const float yv = ym2612_.process(static_cast<float>(tunedHz), keyOn);
+            const float ymAmp = masterVol * tremGain * std::min(1.0f, env * 4.0f);
+            left = (yv + nSample * env) * ymAmp;
+            right = (yv + nSample * env) * ymAmp;
+        } else if (target_.synthMode == SynthEngineMode::C64SID) {
+            const float cutoff = mod_.computeFilterCutoffHz(t, baseCutoff, filterEnvAmt, filterSweepTime);
+            const float sv = sid_.process(
+                static_cast<float>(tunedHz), pulseWidth,
+                target_.sidWaveform, target_.sidFilterMode,
+                cutoff, resonance, target_.sidRingMod
+            );
+            left = (sv + nSample) * amp;
+            right = (sv + nSample) * amp;
+        } else if (target_.synthMode == SynthEngineMode::KarplusString) {
+            const float kv = karplus_.process(static_cast<float>(tunedHz), target_.karplusDamping);
+            left = (kv + nSample) * amp;
+            right = (kv + nSample) * amp;
+        } else if (target_.synthMode == SynthEngineMode::WavetableMorph) {
+            const float wv = wavetable_.process(static_cast<float>(tunedHz), target_.wtBankIndex, target_.wtPos, target_.wtScanSpeed);
+            left = (wv + nSample) * amp;
+            right = (wv + nSample) * amp;
+        } else if (target_.synthMode == SynthEngineMode::LoFiSampler) {
+            const float lv = sampler_.process(static_cast<float>(tunedHz), target_.samplerRootMidi, target_.samplerBits);
+            left = (lv + nSample) * amp;
+            right = (lv + nSample) * amp;
         } else {
             const OscOutput oscOut = osc_.process(
                 target_, modPitchHz, fineTune, waveBlend, pulseWidth, oscPhase, subOsc, detune, oscMix
@@ -589,7 +652,7 @@ void AudioEngine::setSongSeqLength(int steps) {
 void AudioEngine::setSongTrackConfig(int track, int engineMode, int instrumentIdx, int volumePct, bool muted) {
     if (track < 0 || track >= kSongTracks) return;
     auto& tr = songTracks_[static_cast<size_t>(track)];
-    tr.engineMode.store(std::clamp(engineMode, 0, 2), std::memory_order_relaxed);
+    tr.engineMode.store(std::clamp(engineMode, 0, 8), std::memory_order_relaxed);
     tr.instrumentIdx.store(std::max(0, instrumentIdx), std::memory_order_relaxed);
     tr.volumePct.store(std::clamp(volumePct, 0, 100), std::memory_order_relaxed);
     tr.muted.store(muted, std::memory_order_relaxed);
@@ -699,6 +762,15 @@ void AudioEngine::updateNoteBitmasks() {
         if (midiBassCount_[static_cast<size_t>(i)] > 0)   bHi |= (1ULL << bit);
         if (targetNotes_[static_cast<size_t>(i)])          tHi |= (1ULL << bit);
         if (heldLearnNotes_[static_cast<size_t>(i)])       hHi |= (1ULL << bit);
+    }
+    if (trackerPlaying_.load(std::memory_order_relaxed)) {
+        for (int c = 0; c < kMaxTrackerChannels; ++c) {
+            const auto& tc = trackerState_.ch[static_cast<size_t>(c)];
+            if (tc.active && tc.activeMidi >= 0 && tc.activeMidi < 128) {
+                if (tc.activeMidi < 64) aLo |= (1ULL << tc.activeMidi);
+                else aHi |= (1ULL << (tc.activeMidi - 64));
+            }
+        }
     }
     activeNotesLo_.store(aLo, std::memory_order_relaxed);
     activeNotesHi_.store(aHi, std::memory_order_relaxed);
@@ -840,6 +912,17 @@ void AudioEngine::copyScopeSamples(float* dest, size_t count) const {
     }
 }
 
+void AudioEngine::copyScopeStereo(float* destL, float* destR, size_t count) const {
+    const size_t n = std::min(count, kScopeSize);
+    const uint32_t wp = scopeWritePos_.load(std::memory_order_relaxed);
+    const size_t start = (static_cast<size_t>(wp) + kScopeSize - n) % kScopeSize;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t idx = (start + i) % kScopeSize;
+        destL[i] = scopeRingL_[idx];
+        destR[i] = scopeRingR_[idx];
+    }
+}
+
 void AudioEngine::dataCallback(ma_device* pDevice, void* pOutput, const void* /*pInput*/, ma_uint32 frameCount) {
     auto* self = static_cast<AudioEngine*>(pDevice->pUserData);
     auto* out = static_cast<float*>(pOutput);
@@ -853,6 +936,38 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
     if (paramBridge_.consume(audioParams_)) {
         voice_.updateTargetParams(audioParams_);
     }
+    if (masterRackBridge_.consume(masterRack_)) {
+        const double sr = static_cast<double>(std::max(8000, sampleRate_));
+        masterEq_[0].setShelfLow(sr, 100.0, masterRack_.eqLowDb);
+        masterEq_[1].setPeak(sr, 500.0, 1.0, masterRack_.eqLowMidDb);
+        masterEq_[2].setPeak(sr, 2500.0, 1.0, masterRack_.eqHighMidDb);
+        masterEq_[3].setShelfHigh(sr, 8000.0, masterRack_.eqHighDb);
+    }
+
+    auto triggerDualLayerIfEnabled = [&](const SynthParams& base) {
+        if (!base.dualLayerEnabled) return;
+        SynthParams lb = base;
+        lb.synthMode = static_cast<SynthEngineMode>(std::clamp(base.dualEngine, 0, static_cast<int>(SynthEngineMode::Count) - 1));
+        lb.oplPatchIndex = std::clamp(base.dualSubPatch, 0, kAdLibPatchCount - 1);
+        lb.robotPresetType = std::clamp(base.dualSubPatch, 0, kRobotPresetCount - 1);
+        lb.ymPatchIndex = std::clamp(base.dualSubPatch, 0, kYm2612PatchCount - 1);
+        lb.wtBankIndex = std::clamp(base.dualSubPatch, 0, kWavetableBankCount - 1);
+        lb.sidWaveform = std::clamp(base.dualSubPatch, 0, 6);
+        lb.primaryWaveform = static_cast<WaveformType>(std::clamp(base.dualSubPatch, 0, static_cast<int>(WaveformType::Count) - 1));
+        const float ratio = std::pow(2.0f, static_cast<float>(base.dualDetuneSemis) / 12.0f);
+        lb.set(ParamId::Frequency, std::clamp(base.get(ParamId::Frequency) * ratio, 20.0f, 20000.0f));
+        lb.set(ParamId::PitchStart, std::clamp(base.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+        lb.set(ParamId::PitchEnd, std::clamp(base.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+        lb.set(ParamId::MasterVolume, std::clamp(base.get(ParamId::MasterVolume) * (base.dualMixPct * 0.01f), 0.0f, 100.0f));
+        triggerPolyNote(lb);
+    };
+
+    {
+        SynthParams customP;
+        while (customNoteQueue_.pop(customP)) {
+            triggerPolyNote(customP);
+        }
+    }
 
     // 2. Drain lock-free command queue
     AudioCmd cmd{};
@@ -864,6 +979,7 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
                     rtPlaying_ = true;
                 } else {
                     voice_.trigger(audioParams_, true);
+                    triggerDualLayerIfEnabled(audioParams_);
                     rtPlaying_ = true;
                     rtPaused_ = false;
                 }
@@ -871,6 +987,7 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
             case CmdType::Restart:
             case CmdType::Preview:
                 voice_.trigger(audioParams_, true);
+                triggerDualLayerIfEnabled(audioParams_);
                 rtPlaying_ = true;
                 rtPaused_ = false;
                 break;
@@ -1011,6 +1128,7 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
                     np.set(ParamId::PitchEnd, noteHz);
                 }
                 triggerPolyNote(np);
+                triggerDualLayerIfEnabled(np);
                 break;
             }
             case CmdType::LearnKeyState: {
@@ -1239,6 +1357,21 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
                     if (eng == 2) {
                         sp.synthMode = SynthEngineMode::RobotVoice;
                         sp.robotPresetType = std::clamp(inst, 0, kRobotPresetCount - 1);
+                    } else if (eng == 3) {
+                        sp.synthMode = SynthEngineMode::SamTTS;
+                    } else if (eng == 4) {
+                        sp.synthMode = SynthEngineMode::GenesisYM2612;
+                        sp.ymPatchIndex = std::clamp(inst, 0, kYm2612PatchCount - 1);
+                    } else if (eng == 5) {
+                        sp.synthMode = SynthEngineMode::C64SID;
+                        sp.sidWaveform = std::clamp(inst, 0, 6);
+                    } else if (eng == 6) {
+                        sp.synthMode = SynthEngineMode::KarplusString;
+                    } else if (eng == 7) {
+                        sp.synthMode = SynthEngineMode::WavetableMorph;
+                        sp.wtBankIndex = std::clamp(inst, 0, kWavetableBankCount - 1);
+                    } else if (eng == 8) {
+                        sp.synthMode = SynthEngineMode::LoFiSampler;
                     } else {
                         sp.synthMode = SynthEngineMode::Chiptune;
                         sp.primaryWaveform = static_cast<WaveformType>(std::clamp(inst, 0, static_cast<int>(WaveformType::Count) - 1));
@@ -1272,6 +1405,18 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
             outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + ml * 0.85f, -0.988f, 0.988f);
             outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + mr * 0.85f, -0.988f, 0.988f);
         }
+    }
+    // 3d-2. 16-Channel Tracker Song Playback
+    if (trackerPlaying_.load(std::memory_order_acquire)) {
+        std::unique_lock<std::mutex> lk(trackerMutex_, std::try_to_lock);
+        if (lk.owns_lock()) {
+            trackerState_.loopPattern = trackerLoopPattern_.load(std::memory_order_relaxed);
+            trackerState_.renderFrames(trackerSong_, outInterleaved, frames, static_cast<double>(std::max(8000, sampleRate_)), false, &trackerChPeaks_);
+            trackerOrderAtomic_.store(trackerState_.orderIdx, std::memory_order_relaxed);
+            trackerRowAtomic_.store(trackerState_.rowIdx, std::memory_order_relaxed);
+        }
+    } else {
+        for (auto& pk : trackerChPeaks_) pk.store(0.0f, std::memory_order_relaxed);
     }
     updateNoteBitmasks();
 
@@ -1323,6 +1468,46 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
         }
     }
 
+    // 4b-pre. Master Studio Rack (4-Band EQ + Compressor + Tone Switch)
+    if (masterRack_.enabled) {
+        const float threshLin = std::pow(10.0f, masterRack_.compThreshDb / 20.0f);
+        const float driveLin = std::pow(10.0f, masterRack_.compDriveDb / 20.0f);
+        float maxGr = 0.0f;
+        for (uint32_t i = 0; i < frames; ++i) {
+            float l = outInterleaved[i * 2] * driveLin;
+            float r = outInterleaved[i * 2 + 1] * driveLin;
+            for (auto& eq : masterEq_) eq.tick(l, r);
+
+            if (masterRack_.toneMode == 1) { // Warm Tape
+                l = std::tanh(l * 1.35f) * 0.88f;
+                r = std::tanh(r * 1.35f) * 0.88f;
+            } else if (masterRack_.toneMode == 2) { // GameBoy Speaker
+                gbPrevL_ = gbPrevL_ * 0.68f + l * 0.32f;
+                gbPrevR_ = gbPrevR_ * 0.68f + r * 0.32f;
+                l = std::round(std::clamp(gbPrevL_, -1.0f, 1.0f) * 32.0f) / 32.0f;
+                r = std::round(std::clamp(gbPrevR_, -1.0f, 1.0f) * 32.0f) / 32.0f;
+            } else if (masterRack_.toneMode == 3) { // Arcade Cabinet
+                l = std::tanh(l * 1.6f) * 0.85f;
+                r = std::tanh(r * 1.6f) * 0.85f;
+            }
+
+            const float pk = std::max(std::abs(l), std::abs(r));
+            compEnv_ = (pk > compEnv_) ? (compEnv_ * 0.85f + pk * 0.15f) : (compEnv_ * 0.998f + pk * 0.002f);
+            float gain = 1.0f;
+            if (compEnv_ > threshLin && compEnv_ > 1e-5f) {
+                const float over = compEnv_ / threshLin;
+                const float target = threshLin * std::pow(over, 0.25f);
+                gain = target / compEnv_;
+                maxGr = std::max(maxGr, -20.0f * std::log10(std::max(0.05f, gain)));
+            }
+            outInterleaved[i * 2] = std::clamp(l * gain, -0.988f, 0.988f);
+            outInterleaved[i * 2 + 1] = std::clamp(r * gain, -0.988f, 0.988f);
+        }
+        masterGrDb_.store(maxGr, std::memory_order_relaxed);
+    } else {
+        masterGrDb_.store(0.0f, std::memory_order_relaxed);
+    }
+
     // 4b. Live 10-second audio capture (zero allocations)
     if (recActive_.load(std::memory_order_acquire)) {
         const size_t avail = (recTargetFrames_ > recWriteFrames_) ? (recTargetFrames_ - recWriteFrames_) : 0;
@@ -1352,6 +1537,8 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
         sumSqL += l * l;
         sumSqR += r * r;
         scopeRing_[wp] = 0.5f * (l + r);
+        scopeRingL_[wp] = l;
+        scopeRingR_[wp] = r;
         wp = (wp + 1u) % static_cast<uint32_t>(kScopeSize);
     }
 
@@ -1368,6 +1555,367 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
     midiIsPaused_.store(midiPaused_, std::memory_order_relaxed);
     midiWaiting_.store(midiWaitingForUser_, std::memory_order_relaxed);
     midiPositionSec_.store(midiTimeSec_, std::memory_order_relaxed);
+}
+
+// ============================================================================
+// 16-Channel Tracker Song Engine (fused with all 9 synth engines)
+// ============================================================================
+void AudioEngine::TrackerEngineState::initVoices(double sampleRate) {
+    for (int i = 0; i < kMaxTrackerChannels; ++i) {
+        if (!voices[static_cast<size_t>(i)]) {
+            voices[static_cast<size_t>(i)] = std::make_unique<SynthVoice>();
+        }
+        voices[static_cast<size_t>(i)]->prepare(sampleRate);
+        voices[static_cast<size_t>(i)]->stop();
+        ch[static_cast<size_t>(i)] = TrackerChannelState{};
+    }
+}
+
+void AudioEngine::TrackerEngineState::processRow(const TrackerSong& song, double sampleRate) {
+    if (song.orderList.empty() || song.patterns.empty()) {
+        finished = true;
+        return;
+    }
+    if (orderIdx >= static_cast<int>(song.orderList.size())) {
+        orderIdx = 0;
+        if (!loopPattern) { /* loop song cleanly */ }
+    }
+    const int patIdx = std::clamp(song.orderList[static_cast<size_t>(orderIdx)], 0, static_cast<int>(song.patterns.size()) - 1);
+    const auto& pat = song.patterns[static_cast<size_t>(patIdx)];
+    if (rowIdx >= pat.rows) rowIdx = 0;
+
+    bool anySolo = false;
+    for (int c = 0; c < song.numChannels && c < kMaxTrackerChannels; ++c) {
+        if (song.channelSolo[static_cast<size_t>(c)]) { anySolo = true; break; }
+    }
+
+    int jumpOrder = -1;
+    int breakRow = -1;
+
+    for (int c = 0; c < song.numChannels && c < kMaxTrackerChannels; ++c) {
+        auto& cs = ch[static_cast<size_t>(c)];
+        auto& v = voices[static_cast<size_t>(c)];
+        if (!v) continue;
+
+        const TrackerCell& cell = (c < pat.channels) ? pat.at(rowIdx, c) : TrackerCell{};
+        cs.fxCmd = cell.fxCmd;
+        cs.fxParam = cell.fxParam;
+
+        const bool muted = song.channelMuted[static_cast<size_t>(c)] || (anySolo && !song.channelSolo[static_cast<size_t>(c)]);
+
+        if (cell.inst >= 1 && cell.inst <= kMaxTrackerInstruments) {
+            cs.instIdx = cell.inst;
+            cs.vol01 = song.instruments[static_cast<size_t>(cs.instIdx)].defaultVolume;
+        }
+        if (cell.vol <= 64) {
+            cs.vol01 = static_cast<float>(cell.vol) / 64.0f;
+        }
+
+        if (cell.note == kTrackerNoteOff) {
+            cs.active = false;
+            cs.activeMidi = -1;
+            v->stop();
+        } else if (cell.note >= 1 && cell.note <= 96) {
+            const int midi = trackerNoteToMidi(cell.note);
+            const auto& ti = song.instruments[static_cast<size_t>(std::clamp(cs.instIdx, 1, kMaxTrackerInstruments))];
+            const double noteHz = 440.0 * std::pow(2.0, (static_cast<double>(midi) + static_cast<double>(ti.fineTuneSemis) - 69.0) / 12.0);
+            cs.targetFreqHz = noteHz;
+
+            if (cell.fxCmd == 0x03 && cs.active) {
+                // Tone portamento: glide toward new target without retriggering
+            } else {
+                cs.activeMidi = midi;
+                cs.baseFreqHz = noteHz;
+                cs.curFreqHz = noteHz;
+                cs.vibPhase = 0.0;
+                cs.active = !muted;
+
+                if (!muted) {
+                    SynthParams sp;
+                    sp.resetDefaults();
+                    sp.synthMode = ti.engine;
+                    sp.oplPatchIndex = std::clamp(ti.subPatch, 0, kAdLibPatchCount - 1);
+                    sp.robotPresetType = std::clamp(ti.subPatch, 0, kRobotPresetCount - 1);
+                    sp.ymPatchIndex = std::clamp(ti.subPatch, 0, kYm2612PatchCount - 1);
+                    sp.wtBankIndex = std::clamp(ti.subPatch, 0, kWavetableBankCount - 1);
+                    sp.sidWaveform = std::clamp(ti.waveform, 0, 6);
+                    sp.primaryWaveform = static_cast<WaveformType>(std::clamp(ti.waveform, 0, static_cast<int>(WaveformType::Count) - 1));
+                    sp.samplerRootMidi = ti.sampleRootMidi;
+                    sp.samplerBits = ti.sampleBits;
+                    const size_t tLen = std::min(ti.samText.size(), sp.samText.size() - 1);
+                    std::memcpy(sp.samText.data(), ti.samText.data(), tLen);
+                    sp.samText[tLen] = '\0';
+
+                    sp.set(ParamId::Frequency, static_cast<float>(noteHz));
+                    sp.set(ParamId::PitchStart, static_cast<float>(noteHz));
+                    sp.set(ParamId::PitchEnd, static_cast<float>(noteHz));
+                    sp.set(ParamId::Attack, std::max(1.0f, ti.attackSec * 1000.0f));
+                    sp.set(ParamId::Decay, std::max(10.0f, ti.decaySec * 1000.0f));
+                    sp.set(ParamId::Sustain, ti.sustainLvl * 100.0f);
+                    sp.set(ParamId::Release, std::max(10.0f, ti.releaseSec * 1000.0f));
+                    sp.set(ParamId::SoundDuration, (ti.engine == SynthEngineMode::SamTTS) ? 2.5f : 12.0f);
+                    sp.set(ParamId::MasterVolume, std::clamp(cs.vol01 * 72.0f, 0.0f, 100.0f));
+                    sp.set(ParamId::OscillatorDetune, ti.fxChorus * 0.35f);
+                    sp.set(ParamId::StereoWidth, 25.0f + ti.fxChorus * 0.65f);
+                    sp.set(ParamId::DelayMix, ti.fxDelay * 0.5f);
+                    sp.set(ParamId::ReverbMix, ti.fxReverb * 0.5f);
+                    sp.set(ParamId::BitCrusher, ti.fxCrush * 0.8f);
+
+                    v->prepare(sampleRate);
+                    if (ti.engine == SynthEngineMode::LoFiSampler && !ti.sampleBuf) {
+                        cs.active = false;
+                    } else {
+                        v->trigger(sp, true);
+                        if (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf) {
+                            v->setCustomSampleBuffer(ti.sampleBuf);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Row-level flow & volume effects
+        if (cell.fxCmd == 0x0C) {
+            cs.vol01 = static_cast<float>(std::min<uint8_t>(64, cell.fxParam)) / 64.0f;
+        } else if (cell.fxCmd == 0x0F && cell.fxParam > 0) {
+            if (cell.fxParam < 32) speed = cell.fxParam;
+            else bpm = cell.fxParam;
+        } else if (cell.fxCmd == 0x0B) {
+            jumpOrder = cell.fxParam;
+        } else if (cell.fxCmd == 0x0D) {
+            breakRow = ((cell.fxParam >> 4) * 10) + (cell.fxParam & 0x0F);
+        }
+    }
+
+    if (jumpOrder >= 0) {
+        orderIdx = jumpOrder % static_cast<int>(song.orderList.size());
+        rowIdx = 0;
+        if (orderIdx == 0) finished = true;
+    } else if (breakRow >= 0) {
+        rowIdx = breakRow;
+        if (!loopPattern) {
+            ++orderIdx;
+            if (orderIdx >= static_cast<int>(song.orderList.size())) {
+                orderIdx = 0;
+                finished = true;
+            }
+        }
+    }
+}
+
+void AudioEngine::TrackerEngineState::processTick(const TrackerSong& song, double /*sampleRate*/) {
+    for (int c = 0; c < song.numChannels && c < kMaxTrackerChannels; ++c) {
+        auto& cs = ch[static_cast<size_t>(c)];
+        auto& v = voices[static_cast<size_t>(c)];
+        if (!cs.active || !v) continue;
+
+        double freq = cs.curFreqHz;
+        if (cs.fxCmd == 0x00 && cs.fxParam != 0) {
+            // Arpeggio 0xy
+            const int step = tickIdx % 3;
+            const int semi = (step == 1) ? (cs.fxParam >> 4) : ((step == 2) ? (cs.fxParam & 0x0F) : 0);
+            freq = cs.baseFreqHz * std::pow(2.0, static_cast<double>(semi) / 12.0);
+        } else if (cs.fxCmd == 0x01 && tickIdx > 0) {
+            cs.curFreqHz = std::min(8000.0, cs.curFreqHz * std::pow(2.0, static_cast<double>(cs.fxParam) / 384.0));
+            freq = cs.curFreqHz;
+        } else if (cs.fxCmd == 0x02 && tickIdx > 0) {
+            cs.curFreqHz = std::max(27.5, cs.curFreqHz / std::pow(2.0, static_cast<double>(cs.fxParam) / 384.0));
+            freq = cs.curFreqHz;
+        } else if (cs.fxCmd == 0x03 && tickIdx > 0) {
+            const double rate = std::pow(2.0, static_cast<double>(std::max<uint8_t>(1, cs.fxParam)) / 384.0);
+            if (cs.curFreqHz < cs.targetFreqHz) cs.curFreqHz = std::min(cs.targetFreqHz, cs.curFreqHz * rate);
+            else if (cs.curFreqHz > cs.targetFreqHz) cs.curFreqHz = std::max(cs.targetFreqHz, cs.curFreqHz / rate);
+            freq = cs.curFreqHz;
+        } else if (cs.fxCmd == 0x04) {
+            const double spd = static_cast<double>((cs.fxParam >> 4) & 0x0F);
+            const double dep = static_cast<double>(cs.fxParam & 0x0F);
+            cs.vibPhase += spd / 64.0;
+            freq = cs.curFreqHz * std::pow(2.0, (std::sin(kTwoPi * cs.vibPhase) * dep) / 96.0);
+        } else if (cs.fxCmd == 0x0A && tickIdx > 0) {
+            const float up = static_cast<float>(cs.fxParam >> 4) / 64.0f;
+            const float dn = static_cast<float>(cs.fxParam & 0x0F) / 64.0f;
+            cs.vol01 = std::clamp(cs.vol01 + up - dn, 0.0f, 1.0f);
+        }
+
+        SynthParams tmp = v->target();
+        tmp.set(ParamId::Frequency, static_cast<float>(freq));
+        tmp.set(ParamId::PitchStart, static_cast<float>(freq));
+        tmp.set(ParamId::PitchEnd, static_cast<float>(freq));
+        tmp.set(ParamId::MasterVolume, std::clamp(cs.vol01 * 72.0f, 0.0f, 100.0f));
+        v->updateTargetParams(tmp);
+    }
+}
+
+void AudioEngine::TrackerEngineState::renderFrames(const TrackerSong& song, float* outInterleaved, uint32_t frames, double sampleRate, bool stopAtEnd,
+                                                   std::array<std::atomic<float>, kMaxTrackerChannels>* peaksOut) {
+    if (song.orderList.empty() || song.patterns.empty()) return;
+    const double sr = std::max(8000.0, sampleRate);
+    const double samplesPerTick = (sr * 2.5) / static_cast<double>(std::max(32, bpm));
+    std::array<float, kMaxTrackerChannels> blockPeaks{};
+
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (stopAtEnd && finished) break;
+
+        if (sampleAccum <= 0.0) {
+            if (tickIdx == 0) {
+                processRow(song, sr);
+                if (stopAtEnd && finished) break;
+            }
+            processTick(song, sr);
+
+            ++tickIdx;
+            if (tickIdx >= std::max(1, speed)) {
+                tickIdx = 0;
+                const int patIdx = std::clamp(song.orderList[static_cast<size_t>(orderIdx)], 0, static_cast<int>(song.patterns.size()) - 1);
+                const int patRows = std::max(1, song.patterns[static_cast<size_t>(patIdx)].rows);
+                ++rowIdx;
+                if (rowIdx >= patRows) {
+                    rowIdx = 0;
+                    if (!loopPattern) {
+                        ++orderIdx;
+                        if (orderIdx >= static_cast<int>(song.orderList.size())) {
+                            orderIdx = 0;
+                            if (stopAtEnd) finished = true;
+                        }
+                    }
+                }
+            }
+            sampleAccum += samplesPerTick;
+        }
+        sampleAccum -= 1.0;
+
+        float mixL = 0.0f, mixR = 0.0f;
+        for (int c = 0; c < song.numChannels && c < kMaxTrackerChannels; ++c) {
+            auto& v = voices[static_cast<size_t>(c)];
+            if (v && ch[static_cast<size_t>(c)].active) {
+                float stereo[2]{};
+                v->renderStereo(stereo, 1, false);
+                mixL += stereo[0];
+                mixR += stereo[1];
+                blockPeaks[static_cast<size_t>(c)] = std::max(blockPeaks[static_cast<size_t>(c)], 0.5f * (std::abs(stereo[0]) + std::abs(stereo[1])));
+            }
+        }
+        const float norm = 0.65f / std::sqrt(static_cast<float>(std::max(1, song.numChannels)) * 0.5f);
+        outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + mixL * norm, -0.988f, 0.988f);
+        outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + mixR * norm, -0.988f, 0.988f);
+    }
+    if (peaksOut) {
+        for (int c = 0; c < kMaxTrackerChannels; ++c) {
+            (*peaksOut)[static_cast<size_t>(c)].store(blockPeaks[static_cast<size_t>(c)], std::memory_order_relaxed);
+        }
+    }
+}
+
+void AudioEngine::setTrackerSong(const TrackerSong& song) {
+    std::lock_guard<std::mutex> lk(trackerMutex_);
+    trackerSong_ = song;
+}
+
+void AudioEngine::trackerPlay(bool loopPattern, int startOrder, int startRow) {
+    std::lock_guard<std::mutex> lk(trackerMutex_);
+    trackerState_.initVoices(static_cast<double>(std::max(8000, sampleRate_)));
+    trackerState_.speed = std::max(1, trackerSong_.initialSpeed);
+    trackerState_.bpm = std::max(32, trackerSong_.initialBpm);
+    trackerState_.orderIdx = std::clamp(startOrder, 0, std::max(0, static_cast<int>(trackerSong_.orderList.size()) - 1));
+    trackerState_.rowIdx = std::max(0, startRow);
+    trackerState_.tickIdx = 0;
+    trackerState_.sampleAccum = 0.0;
+    trackerState_.finished = false;
+    trackerState_.loopPattern = loopPattern;
+    trackerLoopPattern_.store(loopPattern, std::memory_order_relaxed);
+    trackerOrderAtomic_.store(trackerState_.orderIdx, std::memory_order_relaxed);
+    trackerRowAtomic_.store(trackerState_.rowIdx, std::memory_order_relaxed);
+    trackerPlaying_.store(true, std::memory_order_release);
+}
+
+void AudioEngine::trackerStop() {
+    trackerPlaying_.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(trackerMutex_);
+    for (auto& v : trackerState_.voices) {
+        if (v) v->stop();
+    }
+    for (auto& cs : trackerState_.ch) cs.active = false;
+}
+
+void AudioEngine::renderTrackerSongOffline(const TrackerSong& song, std::vector<float>& outInterleaved, int sampleRate) {
+    outInterleaved.clear();
+    if (song.orderList.empty() || song.patterns.empty()) return;
+
+    TrackerEngineState st;
+    st.initVoices(static_cast<double>(sampleRate));
+    st.speed = std::max(1, song.initialSpeed);
+    st.bpm = std::max(32, song.initialBpm);
+    st.orderIdx = 0;
+    st.rowIdx = 0;
+    st.tickIdx = 0;
+    st.sampleAccum = 0.0;
+    st.loopPattern = false;
+    st.finished = false;
+
+    const size_t maxFrames = static_cast<size_t>(sampleRate) * 600u; // 10 min safety cap
+    constexpr uint32_t kChunk = 1024;
+    std::vector<float> chunk(kChunk * 2, 0.0f);
+    while (!st.finished && outInterleaved.size() / 2 < maxFrames) {
+        std::fill(chunk.begin(), chunk.end(), 0.0f);
+        st.renderFrames(song, chunk.data(), kChunk, static_cast<double>(sampleRate), true);
+        outInterleaved.insert(outInterleaved.end(), chunk.begin(), chunk.end());
+    }
+}
+
+void AudioEngine::setMasterRack(const MasterRackSettings& rack) {
+    masterRackBridge_.write(rack);
+}
+
+void AudioEngine::triggerCustomPolyNote(const SynthParams& params) {
+    customNoteQueue_.push(params);
+}
+
+void AudioEngine::MasterBiquad::setShelfLow(double sr, double freq, double db) {
+    const double A = std::pow(10.0, db / 40.0);
+    const double w0 = kTwoPi * std::clamp(freq, 20.0, sr * 0.4) / sr;
+    const double cs = std::cos(w0), sn = std::sin(w0);
+    const double alpha = sn / std::sqrt(2.0);
+    const double sqA2 = 2.0 * std::sqrt(A) * alpha;
+    const double a0 = (A + 1.0) + (A - 1.0) * cs + sqA2;
+    b0 = (A * ((A + 1.0) - (A - 1.0) * cs + sqA2)) / a0;
+    b1 = (2.0 * A * ((A - 1.0) - (A + 1.0) * cs)) / a0;
+    b2 = (A * ((A + 1.0) - (A - 1.0) * cs - sqA2)) / a0;
+    a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cs)) / a0;
+    a2 = ((A + 1.0) + (A - 1.0) * cs - sqA2) / a0;
+}
+
+void AudioEngine::MasterBiquad::setShelfHigh(double sr, double freq, double db) {
+    const double A = std::pow(10.0, db / 40.0);
+    const double w0 = kTwoPi * std::clamp(freq, 20.0, sr * 0.4) / sr;
+    const double cs = std::cos(w0), sn = std::sin(w0);
+    const double alpha = sn / std::sqrt(2.0);
+    const double sqA2 = 2.0 * std::sqrt(A) * alpha;
+    const double a0 = (A + 1.0) - (A - 1.0) * cs + sqA2;
+    b0 = (A * ((A + 1.0) + (A - 1.0) * cs + sqA2)) / a0;
+    b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cs)) / a0;
+    b2 = (A * ((A + 1.0) + (A - 1.0) * cs - sqA2)) / a0;
+    a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cs)) / a0;
+    a2 = ((A + 1.0) - (A - 1.0) * cs - sqA2) / a0;
+}
+
+void AudioEngine::MasterBiquad::setPeak(double sr, double freq, double q, double db) {
+    const double A = std::pow(10.0, db / 40.0);
+    const double w0 = kTwoPi * std::clamp(freq, 20.0, sr * 0.4) / sr;
+    const double cs = std::cos(w0), sn = std::sin(w0);
+    const double alpha = sn / (2.0 * std::max(0.2, q));
+    const double a0 = 1.0 + alpha / A;
+    b0 = (1.0 + alpha * A) / a0;
+    b1 = (-2.0 * cs) / a0;
+    b2 = (1.0 - alpha * A) / a0;
+    a1 = (-2.0 * cs) / a0;
+    a2 = (1.0 - alpha / A) / a0;
+}
+
+void AudioEngine::MasterBiquad::tick(float& l, float& r) {
+    const double outL = b0 * l + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L;
+    x2L = x1L; x1L = l; y2L = y1L; y1L = outL; l = static_cast<float>(outL);
+    const double outR = b0 * r + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R;
+    x2R = x1R; x1R = r; y2R = y1R; y1R = outR; r = static_cast<float>(outR);
 }
 
 } // namespace pw

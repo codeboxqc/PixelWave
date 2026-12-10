@@ -61,6 +61,21 @@ static json paramsToJson(const SynthParams& params) {
     j["robot_ring_mod"] = params.robotRingMod;
     j["arp_mode"] = params.arpMode;
     j["arp_rate_hz"] = params.arpRateHz;
+    j["sam_text"] = std::string(params.samText.data());
+    j["sam_speed"] = params.samSpeed;
+    j["sam_mouth"] = params.samMouth;
+    j["sam_throat"] = params.samThroat;
+    j["ym_patch_index"] = params.ymPatchIndex;
+    j["sid_waveform"] = params.sidWaveform;
+    j["sid_filter_mode"] = params.sidFilterMode;
+    j["sid_ring_mod"] = params.sidRingMod;
+    j["karplus_damping"] = params.karplusDamping;
+    j["karplus_bright"] = params.karplusBright;
+    j["wt_bank_index"] = params.wtBankIndex;
+    j["wt_pos"] = params.wtPos;
+    j["wt_scan_speed"] = params.wtScanSpeed;
+    j["sampler_bits"] = params.samplerBits;
+    j["sampler_root_midi"] = params.samplerRootMidi;
     j["primary_waveform"] = static_cast<int>(params.primaryWaveform);
     j["secondary_waveform"] = static_cast<int>(params.secondaryWaveform);
     j["osc_hard_sync"] = params.oscHardSync;
@@ -120,6 +135,25 @@ static bool paramsFromJson(const json& j, SynthParams& out, std::string* errOut)
     if (j.contains("arp_rate_hz") && j["arp_rate_hz"].is_number()) {
         loaded.arpRateHz = j["arp_rate_hz"].get<float>();
     }
+    if (j.contains("sam_text") && j["sam_text"].is_string()) {
+        const std::string st = j["sam_text"].get<std::string>();
+        loaded.samText.fill('\0');
+        for (size_t i = 0; i < st.size() && i < 127; ++i) loaded.samText[i] = st[i];
+    }
+    if (j.contains("sam_speed") && j["sam_speed"].is_number()) loaded.samSpeed = j["sam_speed"].get<float>();
+    if (j.contains("sam_mouth") && j["sam_mouth"].is_number()) loaded.samMouth = j["sam_mouth"].get<float>();
+    if (j.contains("sam_throat") && j["sam_throat"].is_number()) loaded.samThroat = j["sam_throat"].get<float>();
+    if (j.contains("ym_patch_index") && j["ym_patch_index"].is_number_integer()) loaded.ymPatchIndex = j["ym_patch_index"].get<int>();
+    if (j.contains("sid_waveform") && j["sid_waveform"].is_number_integer()) loaded.sidWaveform = j["sid_waveform"].get<int>();
+    if (j.contains("sid_filter_mode") && j["sid_filter_mode"].is_number_integer()) loaded.sidFilterMode = j["sid_filter_mode"].get<int>();
+    if (j.contains("sid_ring_mod") && j["sid_ring_mod"].is_boolean()) loaded.sidRingMod = j["sid_ring_mod"].get<bool>();
+    if (j.contains("karplus_damping") && j["karplus_damping"].is_number()) loaded.karplusDamping = j["karplus_damping"].get<float>();
+    if (j.contains("karplus_bright") && j["karplus_bright"].is_number()) loaded.karplusBright = j["karplus_bright"].get<float>();
+    if (j.contains("wt_bank_index") && j["wt_bank_index"].is_number_integer()) loaded.wtBankIndex = j["wt_bank_index"].get<int>();
+    if (j.contains("wt_pos") && j["wt_pos"].is_number()) loaded.wtPos = j["wt_pos"].get<float>();
+    if (j.contains("wt_scan_speed") && j["wt_scan_speed"].is_number()) loaded.wtScanSpeed = j["wt_scan_speed"].get<float>();
+    if (j.contains("sampler_bits") && j["sampler_bits"].is_number()) loaded.samplerBits = j["sampler_bits"].get<float>();
+    if (j.contains("sampler_root_midi") && j["sampler_root_midi"].is_number_integer()) loaded.samplerRootMidi = j["sampler_root_midi"].get<int>();
 
     if (j.contains("primary_waveform")) {
         if (!j["primary_waveform"].is_number_integer()) {

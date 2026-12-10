@@ -16,7 +16,13 @@ enum class SynthEngineMode : int {
     Chiptune = 0,
     AdLibOPL2 = 1,
     RobotVoice = 2,
-    Count = 3
+    SamTTS = 3,
+    GenesisYM2612 = 4,
+    C64SID = 5,
+    KarplusString = 6,
+    WavetableMorph = 7,
+    LoFiSampler = 8,
+    Count = 9
 };
 
 inline const char* synthEngineModeName(SynthEngineMode m) {
@@ -24,6 +30,12 @@ inline const char* synthEngineModeName(SynthEngineMode m) {
         case SynthEngineMode::Chiptune: return "Chiptune / SFX";
         case SynthEngineMode::AdLibOPL2: return "AdLib OPL2 (YM3812)";
         case SynthEngineMode::RobotVoice: return "Robot Voice Synth";
+        case SynthEngineMode::SamTTS: return "SAM Retro Speech (TTS)";
+        case SynthEngineMode::GenesisYM2612: return "Sega Genesis (YM2612)";
+        case SynthEngineMode::C64SID: return "Commodore 64 (SID 6581)";
+        case SynthEngineMode::KarplusString: return "Karplus-Strong String";
+        case SynthEngineMode::WavetableMorph: return "Wavetable Morph Synth";
+        case SynthEngineMode::LoFiSampler: return "Lo-Fi DPCM Sampler";
         default: return "Chiptune / SFX";
     }
 }
@@ -292,6 +304,33 @@ struct SynthParams {
     float robotRingMod = 25.0f;    // 0..100%
     int arpMode = 0;               // 0=Off, 1=Major(0,4,7), 2=Minor(0,3,7), 3=Oct(0,12), 4=Fifth(0,7), 5=Sus4(0,5,7)
     float arpRateHz = 60.0f;       // 10..120 Hz (classic NES/C64 50/60 Hz)
+    // SAM TTS
+    std::array<char, 128> samText{};
+    float samSpeed = 1.0f;         // 0.5..2.0
+    float samMouth = 50.0f;        // 0..100%
+    float samThroat = 50.0f;       // 0..100%
+    // Sega Genesis YM2612
+    int ymPatchIndex = 0;          // 0..15
+    // C64 SID 6581
+    int sidWaveform = 4;           // 0=Saw, 1=Pulse, 2=Tri, 3=Noise, 4=Tri+Saw, 5=Pulse+Saw, 6=Tri+Pulse+Saw
+    int sidFilterMode = 0;         // 0=LP, 1=BP, 2=HP
+    bool sidRingMod = false;
+    // Karplus-Strong String
+    float karplusDamping = 35.0f;  // 0..100%
+    float karplusBright = 75.0f;   // 0..100%
+    // Wavetable Morph
+    int wtBankIndex = 0;           // 0..7
+    float wtPos = 0.0f;            // 0..100%
+    float wtScanSpeed = 35.0f;     // 0..100%
+    // Lo-Fi Sampler
+    float samplerBits = 6.0f;      // 2..16 bits
+    int samplerRootMidi = 60;      // Root MIDI note (C4)
+    // Dual-Layer / Voice Splitter ("Super Synth")
+    bool dualLayerEnabled = false;
+    int dualEngine = 5;            // SynthEngineMode index
+    int dualSubPatch = 0;          // Patch/Wave/Bank for Layer B
+    int dualDetuneSemis = 0;       // -24..+24 semitones
+    float dualMixPct = 50.0f;      // 0..100%
     WaveformType primaryWaveform = WaveformType::Square;
     WaveformType secondaryWaveform = WaveformType::Sawtooth;
     bool oscHardSync = false;
@@ -316,6 +355,30 @@ struct SynthParams {
         robotRingMod = 25.0f;
         arpMode = 0;
         arpRateHz = 60.0f;
+        samText.fill('\0');
+        {
+            const char* defSam = "GAME OVER";
+            for (int i = 0; defSam[i] != '\0' && i < 127; ++i) samText[static_cast<size_t>(i)] = defSam[i];
+        }
+        samSpeed = 1.0f;
+        samMouth = 50.0f;
+        samThroat = 50.0f;
+        ymPatchIndex = 0;
+        sidWaveform = 4;
+        sidFilterMode = 0;
+        sidRingMod = false;
+        karplusDamping = 35.0f;
+        karplusBright = 75.0f;
+        wtBankIndex = 0;
+        wtPos = 0.0f;
+        wtScanSpeed = 35.0f;
+        samplerBits = 6.0f;
+        samplerRootMidi = 60;
+        dualLayerEnabled = false;
+        dualEngine = 5;
+        dualSubPatch = 0;
+        dualDetuneSemis = 0;
+        dualMixPct = 50.0f;
         oscHardSync = false;
         fmIndex = 0.0f;
         harmonicBoost = 0.0f;
@@ -353,6 +416,24 @@ struct SynthParams {
         robotRingMod = std::clamp(std::isfinite(robotRingMod) ? robotRingMod : 25.0f, 0.0f, 100.0f);
         arpMode = std::clamp(arpMode, 0, 5);
         arpRateHz = std::clamp(std::isfinite(arpRateHz) ? arpRateHz : 60.0f, 5.0f, 120.0f);
+        samText[127] = '\0';
+        samSpeed = std::clamp(std::isfinite(samSpeed) ? samSpeed : 1.0f, 0.4f, 2.5f);
+        samMouth = std::clamp(std::isfinite(samMouth) ? samMouth : 50.0f, 0.0f, 100.0f);
+        samThroat = std::clamp(std::isfinite(samThroat) ? samThroat : 50.0f, 0.0f, 100.0f);
+        ymPatchIndex = std::clamp(ymPatchIndex, 0, 15);
+        sidWaveform = std::clamp(sidWaveform, 0, 6);
+        sidFilterMode = std::clamp(sidFilterMode, 0, 2);
+        karplusDamping = std::clamp(std::isfinite(karplusDamping) ? karplusDamping : 35.0f, 0.0f, 100.0f);
+        karplusBright = std::clamp(std::isfinite(karplusBright) ? karplusBright : 75.0f, 0.0f, 100.0f);
+        wtBankIndex = std::clamp(wtBankIndex, 0, 7);
+        wtPos = std::clamp(std::isfinite(wtPos) ? wtPos : 0.0f, 0.0f, 100.0f);
+        wtScanSpeed = std::clamp(std::isfinite(wtScanSpeed) ? wtScanSpeed : 35.0f, 0.0f, 100.0f);
+        samplerBits = std::clamp(std::isfinite(samplerBits) ? samplerBits : 6.0f, 2.0f, 16.0f);
+        samplerRootMidi = std::clamp(samplerRootMidi, 12, 108);
+        dualEngine = std::clamp(dualEngine, 0, static_cast<int>(SynthEngineMode::Count) - 1);
+        dualSubPatch = std::clamp(dualSubPatch, 0, 132);
+        dualDetuneSemis = std::clamp(dualDetuneSemis, -24, 24);
+        dualMixPct = std::clamp(std::isfinite(dualMixPct) ? dualMixPct : 50.0f, 0.0f, 100.0f);
         int pw = static_cast<int>(primaryWaveform);
         if (pw < 0 || pw >= static_cast<int>(WaveformType::Count)) primaryWaveform = WaveformType::Square;
         int sw = static_cast<int>(secondaryWaveform);

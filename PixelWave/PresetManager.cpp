@@ -2,6 +2,7 @@
 #include "PresetManager.hpp"
 #include "AdLibSynth.hpp"
 #include "BuiltinPresets.hpp"
+#include "ExtraSynths.hpp"
 #include "ProjectManager.hpp"
 #include "RobotVoiceSynth.hpp"
 
@@ -802,12 +803,144 @@ void PresetManager::loadBuiltInPresets() {
         p.params.clampAll();
         presets_.push_back(std::move(p));
     }
+
+    // ===================== SAM SPEECH (6) =====================
+    struct SamSpec { const char* id; const char* name; const char* text; float freq; float spd; float mouth; float throat; float dur; };
+    static constexpr SamSpec kSamSpecs[6] = {
+        {"sam_gameover",  "SAM: \"GAME OVER\"",       "GAME OVER",        120.0f, 0.95f, 52.0f, 55.0f, 1.15f},
+        {"sam_ready",     "SAM: \"READY PLAYER ONE\"","READY PLAYER ONE", 132.0f, 1.05f, 55.0f, 45.0f, 1.55f},
+        {"sam_exterm",    "SAM: \"EXTERMINATE\"",     "EXTERMINATE",      140.0f, 0.95f, 48.0f, 70.0f, 1.35f},
+        {"sam_coin",      "SAM: \"INSERT COIN\"",     "INSERT COIN",      125.0f, 1.00f, 50.0f, 50.0f, 1.25f},
+        {"sam_alert",     "SAM: \"WARNING ALERT\"",   "WARNING ALERT",    150.0f, 1.10f, 58.0f, 60.0f, 1.30f},
+        {"sam_hello",     "SAM: \"HELLO WORLD\"",     "HELLO WORLD",      115.0f, 0.95f, 48.0f, 52.0f, 1.20f},
+    };
+    for (const auto& ss : kSamSpecs) {
+        Preset p;
+        p.id = ss.id; p.name = ss.name; p.category = "SAM Speech"; p.builtIn = true;
+        p.params.resetDefaults();
+        p.params.synthMode = SynthEngineMode::SamTTS;
+        p.params.samText.fill('\0');
+        for (size_t i = 0; ss.text[i] != '\0' && i < 127; ++i) p.params.samText[i] = ss.text[i];
+        p.params.samSpeed = ss.spd; p.params.samMouth = ss.mouth; p.params.samThroat = ss.throat;
+        p.params.set(ParamId::Frequency, ss.freq);
+        p.params.set(ParamId::Attack, 5.0f); p.params.set(ParamId::Decay, 80.0f);
+        p.params.set(ParamId::Sustain, 90.0f); p.params.set(ParamId::Release, 120.0f);
+        p.params.set(ParamId::SoundDuration, ss.dur);
+        p.params.set(ParamId::ReverbMix, 12.0f);
+        p.params.clampAll();
+        presets_.push_back(std::move(p));
+    }
+
+    // ===================== SEGA YM2612 (16) =====================
+    for (int i = 0; i < kYm2612PatchCount; ++i) {
+        Preset p;
+        p.id = "ym_" + std::to_string(i);
+        p.name = std::string("YM2612: ") + ym2612PatchName(i);
+        p.category = "Sega YM2612";
+        p.builtIn = true;
+        p.params.resetDefaults();
+        p.params.synthMode = SynthEngineMode::GenesisYM2612;
+        p.params.ymPatchIndex = i;
+        p.params.set(ParamId::Frequency, (i == 0 || i == 8) ? 65.41f : ((i >= 14) ? 140.0f : 261.63f));
+        p.params.set(ParamId::Attack, 2.0f); p.params.set(ParamId::Decay, 180.0f);
+        p.params.set(ParamId::Sustain, 75.0f); p.params.set(ParamId::Release, 260.0f);
+        p.params.set(ParamId::SoundDuration, (i >= 14) ? 0.35f : 0.85f);
+        p.params.set(ParamId::ReverbMix, 14.0f);
+        p.params.clampAll();
+        presets_.push_back(std::move(p));
+    }
+
+    // ===================== C64 SID (5) =====================
+    struct SidSpec { const char* id; const char* name; int wf; int fm; bool rm; float freq; float cut; float res; };
+    static constexpr SidSpec kSidSpecs[5] = {
+        {"sid_trisaw",   "SID 6581: Tri+Saw Lead",    4, 0, false, 440.0f, 3800.0f, 45.0f},
+        {"sid_pulsesaw", "SID 6581: Pulse+Saw Bass",  5, 0, false,  98.0f, 1600.0f, 55.0f},
+        {"sid_ring",     "SID 6581: Ring-Mod Bell",   2, 1, true,  523.3f, 4500.0f, 65.0f},
+        {"sid_acid",     "SID 6581: High-Pass Acid",  0, 2, false, 146.8f, 2200.0f, 75.0f},
+        {"sid_triple",   "SID 6581: Tri+Pulse+Saw",   6, 0, false, 329.6f, 5200.0f, 35.0f},
+    };
+    for (const auto& ss : kSidSpecs) {
+        Preset p;
+        p.id = ss.id; p.name = ss.name; p.category = "C64 SID"; p.builtIn = true;
+        p.params.resetDefaults();
+        p.params.synthMode = SynthEngineMode::C64SID;
+        p.params.sidWaveform = ss.wf; p.params.sidFilterMode = ss.fm; p.params.sidRingMod = ss.rm;
+        p.params.set(ParamId::Frequency, ss.freq);
+        p.params.set(ParamId::FilterCutoff, ss.cut);
+        p.params.set(ParamId::Resonance, ss.res);
+        p.params.set(ParamId::SoundDuration, 0.75f);
+        p.params.set(ParamId::DelayMix, 16.0f);
+        p.params.clampAll();
+        presets_.push_back(std::move(p));
+    }
+
+    // ===================== KARPLUS STRING (4) =====================
+    struct KpSpec { const char* id; const char* name; float freq; float damp; float bright; float dur; };
+    static constexpr KpSpec kKpSpecs[4] = {
+        {"kp_guitar", "Karplus: Nylon Guitar",  196.0f, 32.0f, 68.0f, 1.10f},
+        {"kp_harp",   "Karplus: Crystal Harp",  440.0f, 18.0f, 88.0f, 1.40f},
+        {"kp_sitar",  "Karplus: Buzzing Sitar", 293.7f, 22.0f, 95.0f, 1.25f},
+        {"kp_bass",   "Karplus: Plucked Bass",   82.4f, 45.0f, 55.0f, 0.90f},
+    };
+    for (const auto& ks : kKpSpecs) {
+        Preset p;
+        p.id = ks.id; p.name = ks.name; p.category = "Karplus String"; p.builtIn = true;
+        p.params.resetDefaults();
+        p.params.synthMode = SynthEngineMode::KarplusString;
+        p.params.karplusDamping = ks.damp; p.params.karplusBright = ks.bright;
+        p.params.set(ParamId::Frequency, ks.freq);
+        p.params.set(ParamId::Attack, 1.0f); p.params.set(ParamId::Decay, 400.0f);
+        p.params.set(ParamId::Sustain, 70.0f); p.params.set(ParamId::Release, 450.0f);
+        p.params.set(ParamId::SoundDuration, ks.dur);
+        p.params.set(ParamId::ReverbMix, 22.0f);
+        p.params.clampAll();
+        presets_.push_back(std::move(p));
+    }
+
+    // ===================== WAVETABLE (4) =====================
+    for (int i = 0; i < 4; ++i) {
+        Preset p;
+        p.id = "wt_" + std::to_string(i);
+        p.name = std::string("Wavetable: ") + wavetableBankName(i * 2);
+        p.category = "Wavetable";
+        p.builtIn = true;
+        p.params.resetDefaults();
+        p.params.synthMode = SynthEngineMode::WavetableMorph;
+        p.params.wtBankIndex = i * 2;
+        p.params.wtPos = 20.0f;
+        p.params.wtScanSpeed = 45.0f;
+        p.params.set(ParamId::Frequency, 220.0f);
+        p.params.set(ParamId::Attack, 45.0f); p.params.set(ParamId::Decay, 280.0f);
+        p.params.set(ParamId::Sustain, 78.0f); p.params.set(ParamId::Release, 380.0f);
+        p.params.set(ParamId::SoundDuration, 1.20f);
+        p.params.set(ParamId::DelayMix, 20.0f); p.params.set(ParamId::ReverbMix, 32.0f);
+        p.params.clampAll();
+        presets_.push_back(std::move(p));
+    }
+
+    // ===================== LO-FI SAMPLER (2) =====================
+    {
+        Preset p;
+        p.id = "smp_4bit"; p.name = "Sampler: 4-Bit Retro Crunch"; p.category = "Lo-Fi Sampler"; p.builtIn = true;
+        p.params.resetDefaults(); p.params.synthMode = SynthEngineMode::LoFiSampler; p.params.samplerBits = 4.0f;
+        p.params.set(ParamId::Frequency, 261.63f); p.params.set(ParamId::SoundDuration, 0.50f);
+        p.params.clampAll(); presets_.push_back(std::move(p));
+    }
+    {
+        Preset p;
+        p.id = "smp_8bit"; p.name = "Sampler: 8-Bit DPCM Hit"; p.category = "Lo-Fi Sampler"; p.builtIn = true;
+        p.params.resetDefaults(); p.params.synthMode = SynthEngineMode::LoFiSampler; p.params.samplerBits = 8.0f;
+        p.params.set(ParamId::Frequency, 261.63f); p.params.set(ParamId::SoundDuration, 0.50f);
+        p.params.clampAll(); presets_.push_back(std::move(p));
+    }
 }
 
 std::vector<std::string> PresetManager::categories() const {
     return {
         "Arcade", "Action", "Movement", "Sci-Fi",
-        "AdLib / OPL2", "Robot Voice",
+        "AdLib / OPL2", "Robot Voice", "SAM Speech",
+        "Sega YM2612", "C64 SID", "Karplus String",
+        "Wavetable", "Lo-Fi Sampler",
         "UI & Menu", "Percussion", "Chiptune Leads",
         "Chiptune Bass", "Ambient & Pads", "Horror & Boss",
         "Misc", "User"

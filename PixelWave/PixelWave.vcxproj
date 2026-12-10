@@ -142,6 +142,8 @@
     <ClInclude Include="BuiltinPresets.hpp" />
     <ClInclude Include="Effects.hpp" />
     <ClInclude Include="Envelope.hpp" />
+    <ClInclude Include="ExtraSynths.hpp" />
+    <ClInclude Include="TrackerModule.hpp" />
     <ClInclude Include="Filter.hpp" />
     <ClInclude Include="MidiPlayer.hpp" />
     <ClInclude Include="Modulation.hpp" />
@@ -164,6 +166,8 @@
     <ClCompile Include="AudioExporter.cpp" />
     <ClCompile Include="Effects.cpp" />
     <ClCompile Include="Envelope.cpp" />
+    <ClCompile Include="ExtraSynths.cpp" />
+    <ClCompile Include="TrackerModule.cpp" />
     <ClCompile Include="Filter.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MidiPlayer.cpp" />

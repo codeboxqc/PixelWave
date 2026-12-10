@@ -3,6 +3,7 @@
 #include "AdLibSynth.hpp"
 #include "Effects.hpp"
 #include "Envelope.hpp"
+#include "ExtraSynths.hpp"
 #include "Filter.hpp"
 #include "MidiPlayer.hpp"
 #include "Modulation.hpp"
@@ -10,6 +11,7 @@
 #include "Oscillator.hpp"
 #include "RobotVoiceSynth.hpp"
 #include "SynthParams.hpp"
+#include "TrackerModule.hpp"
 
 #include "miniaudio.h"
 
@@ -17,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -89,7 +92,9 @@ public:
 
     void prepare(double sampleRate);
     void trigger(const SynthParams& params, bool snapSmoothers = true);
+    void setCustomSampleBuffer(std::shared_ptr<const SamplerBuffer> buf);
     void updateTargetParams(const SynthParams& params);
+    const SynthParams& target() const { return target_; }
     void stop();
     void seek(double timeSec);
 
@@ -115,6 +120,12 @@ private:
     OscillatorBank osc_;
     AdLibSynth adlib_;
     RobotVoiceSynth robot_;
+    SamSpeechSynth sam_;
+    Ym2612Synth ym2612_;
+    Sid6581Synth sid_;
+    KarplusSynth karplus_;
+    WavetableSynth wavetable_;
+    LoFiSamplerSynth sampler_;
     NoiseGenerator noise_;
     Envelope envelope_;
     ModulationEngine mod_;
@@ -212,6 +223,34 @@ public:
     bool setMicVocoderEnabled(bool enable);
     bool isMicVocoderEnabled() const { return micEnabled_.load(std::memory_order_relaxed); }
 
+    // 16-Channel Tracker Song Engine (fused with all 9 synth engines + .MOD/.S3M/.XM/.IT/.PWTRK)
+    void setTrackerSong(const TrackerSong& song);
+    void trackerPlay(bool loopPattern = false, int startOrder = 0, int startRow = 0);
+    void trackerStop();
+    bool isTrackerPlaying() const { return trackerPlaying_.load(std::memory_order_relaxed); }
+    int trackerCurrentOrder() const { return trackerOrderAtomic_.load(std::memory_order_relaxed); }
+    int trackerCurrentRow() const { return trackerRowAtomic_.load(std::memory_order_relaxed); }
+    float trackerChannelPeak(int ch) const {
+        if (ch < 0 || ch >= kMaxTrackerChannels) return 0.0f;
+        return trackerChPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+    }
+    static void renderTrackerSongOffline(const TrackerSong& song, std::vector<float>& outInterleaved, int sampleRate);
+
+    // Master Studio Rack (4-Band EQ + Compressor + Tone Switch) & Custom Poly Note
+    struct MasterRackSettings {
+        bool enabled = true;
+        float eqLowDb = 0.0f;     // -12..+12 dB (100 Hz)
+        float eqLowMidDb = 0.0f;  // -12..+12 dB (500 Hz)
+        float eqHighMidDb = 0.0f; // -12..+12 dB (2.5 kHz)
+        float eqHighDb = 0.0f;    // -12..+12 dB (8 kHz)
+        float compThreshDb = -6.0f; // -24..0 dB
+        float compDriveDb = 0.0f;   // 0..+12 dB
+        int toneMode = 0;           // 0=Clean, 1=Warm Tape, 2=GameBoy, 3=Arcade
+    };
+    void setMasterRack(const MasterRackSettings& rack);
+    float masterRackGainReductionDb() const { return masterGrDb_.load(std::memory_order_relaxed); }
+    void triggerCustomPolyNote(const SynthParams& params);
+
     // Atomic telemetry read by UI thread
     bool isPlaying() const { return isPlaying_.load(std::memory_order_relaxed); }
     bool isPaused() const { return isPaused_.load(std::memory_order_relaxed); }
@@ -244,6 +283,7 @@ public:
     float meterRmsR() const { return rmsR_.load(std::memory_order_relaxed); }
 
     void copyScopeSamples(float* dest, size_t count) const;
+    void copyScopeStereo(float* destL, float* destR, size_t count) const;
 
 private:
     enum class CmdType : uint8_t {
@@ -335,6 +375,63 @@ private:
     EffectsChain micEffects_;
     std::atomic<bool> micEnabled_{false};
 
+    // 16-Channel Tracker Engine State
+    struct TrackerChannelState {
+        int activeMidi = -1;
+        int instIdx = 1;
+        float vol01 = 1.0f;
+        double baseFreqHz = 261.63;
+        double curFreqHz = 261.63;
+        double targetFreqHz = 261.63;
+        uint8_t fxCmd = 0;
+        uint8_t fxParam = 0;
+        double vibPhase = 0.0;
+        bool active = false;
+    };
+    struct TrackerEngineState {
+        std::array<std::unique_ptr<SynthVoice>, kMaxTrackerChannels> voices;
+        std::array<TrackerChannelState, kMaxTrackerChannels> ch{};
+        int speed = 6;
+        int bpm = 125;
+        int orderIdx = 0;
+        int rowIdx = 0;
+        int tickIdx = 0;
+        double sampleAccum = 0.0;
+        bool loopPattern = false;
+        bool finished = false;
+        void initVoices(double sampleRate);
+        void processRow(const TrackerSong& song, double sampleRate);
+        void processTick(const TrackerSong& song, double sampleRate);
+        void renderFrames(const TrackerSong& song, float* outInterleaved, uint32_t frames, double sampleRate, bool stopAtEnd,
+                          std::array<std::atomic<float>, kMaxTrackerChannels>* peaksOut = nullptr);
+    };
+    std::mutex trackerMutex_;
+    TrackerSong trackerSong_;
+    TrackerEngineState trackerState_;
+    std::atomic<bool> trackerPlaying_{false};
+    std::atomic<bool> trackerLoopPattern_{false};
+    std::atomic<int> trackerOrderAtomic_{0};
+    std::atomic<int> trackerRowAtomic_{0};
+    std::array<std::atomic<float>, kMaxTrackerChannels> trackerChPeaks_{};
+
+    // Master Studio Rack DSP
+    TripleBuffer<MasterRackSettings> masterRackBridge_;
+    MasterRackSettings masterRack_{};
+    struct MasterBiquad {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        double x1L = 0, x2L = 0, y1L = 0, y2L = 0;
+        double x1R = 0, x2R = 0, y1R = 0, y2R = 0;
+        void setShelfLow(double sr, double freq, double db);
+        void setShelfHigh(double sr, double freq, double db);
+        void setPeak(double sr, double freq, double q, double db);
+        void tick(float& l, float& r);
+    };
+    std::array<MasterBiquad, 4> masterEq_{};
+    float compEnv_ = 0.0f;
+    float gbPrevL_ = 0.0f, gbPrevR_ = 0.0f;
+    std::atomic<float> masterGrDb_{0.0f};
+    SpscQueue<SynthParams, 16> customNoteQueue_;
+
     // MIDI playback & teaching state (audio thread)
     AdLibSynth midiOpl_;
     std::vector<std::unique_ptr<MidiSong>> loadedSongs_;
@@ -403,6 +500,8 @@ private:
     std::atomic<float> rmsR_{0.0f};
 
     std::array<float, kScopeSize> scopeRing_{};
+    std::array<float, kScopeSize> scopeRingL_{};
+    std::array<float, kScopeSize> scopeRingR_{};
     std::atomic<uint32_t> scopeWritePos_{0};
 };
 

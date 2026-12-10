@@ -1,97 +1,106 @@
-# PixelWave Studio Wiki
+<div align="center">
 
-Welcome to the **PixelWave Studio** Wiki! This guide covers every synth engine, piano/MIDI learning mode, preset bank, export option, and build target in the project.
+# 🎹 PixelWave Studio
 
----
+### Retro Chiptune Synthesizer, AdLib OPL2, Robot Voice & Interactive MIDI Piano Studio
 
+[![Build PixelWave](https://github.com/codeboxqc/PixelWave/actions/workflows/build.yml/badge.svg)](https://github.com/codeboxqc/PixelWave/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-00d9ff.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-ff4794.svg)](#build-from-source)
+[![Platform](https://img.shields.io/badge/Platform-Win%20x64%2FARM64%20%7C%20Linux%20x64%2FARM64-7c4dff.svg)](#download)
+[![Presets: 420+](https://img.shields.io/badge/Built--In%20Presets-420%2B-22c55e.svg)](#385-built-in-presets)
 
- <img width="1920" height="1080" alt="screenshot_009" src="https://github.com/user-attachments/assets/f07e4971-94c4-4593-9c99-753f3303ec62" />
+*A fast, zero-bloat C++20 retro sound synthesizer, 16-channel Tracker (`.MOD`/`.S3M`/`.XM`/`.IT`), 9 synth engines, game SFX designer, and interactive piano trainer.*
 
+<img width="1920" height="1080" alt="screenshot_009" src="https://github.com/user-attachments/assets/f07e4971-94c4-4593-9c99-753f3303ec62" />
 
-
-## 1. Sound Engines
-
-PixelWave Studio includes **3 selectable synthesis engines** in the left panel (**SYNTH ENGINE & WAVEFORMS**):
-
-### 1.1 Chiptune / SFX Engine
-- **10 Waveforms** (Primary + Secondary blend):
-  - `Square`, `Pulse` (variable duty cycle 1%–99%), `Triangle`, `Sawtooth`, `Reverse Sawtooth`
-  - `White Noise`, `Pink Noise`, `Metallic Noise` (6-oscillator inharmonic cluster), `LFSR Noise` (15-bit retro shift register)
-  - `Custom Waveform` (interactive 64-step drawable wavetable)
-- **Oscillator Features**: Hard Sync, FM Modulation (`0–100%`), Harmonic Boost (`0–100%`), Sub-Oscillator (`-1` octave), Detune (`±1200` cents), Oscillator Mix.
-
-### 1.2 AdLib OPL2 (`YM3812`) Engine
-- Powered by **Nuked-OPL3** (`opl3.c` / `opl3.h`) running in authentic OPL2 2-operator FM mode.
-- **133 Built-In Patches**:
-  - `000–127`: Full **128 General MIDI** melodic instruments (Piano, Chromatic Percussion, Organ, Guitar, Bass, Strings, Ensemble, Brass, Reed, Pipe, Synth Lead, Synth Pad, Synth FX, Ethnic, Percussive, Sound FX).
-  - `128–132`: Classic **AdLib Percussion Kit** (`128 AdLib Bass Drum`, `129 AdLib Snare Drum`, `130 AdLib Tom-Tom`, `131 AdLib Top Cymbal`, `132 AdLib Hi-Hat`).
-- Supports **18-channel polyphony** during MIDI playback.
-
-### 1.3 Robot Voice Synthesizer
-- Glottal pulse/sawtooth excitation + consonant breath noise routed through **3 parallel vocal-tract resonant bandpass filters** (`F1`, `F2`, `F3`) + **Dalek ring modulator**.
-- **16 Voice & Phrase Modes**:
-  - Vowels: `Ah (Robot)`, `Ee (Android)`, `Ih (Cylon)`, `Oh (Mech)`, `Oo (Droid)`, `Eh (Speak & Spell)`, `Ae (Cyber)`
-  - Speech / FX: `Dalek Exterminate`, `Vocoder A-E-I`, `Vocoder O-U-A`, `Ro-Bot Syllable`, `Cy-Ber Syllable`, `Radio Comm Bot`, `Alien Talk`, `Sub Bass Mech`, `Glitch Speech`
-- **Controls**: `Formant Shift` (`-50%` to `+50%`), `Glottal Buzz` (`0–100%`), `Dalek Ring Mod` (`0–100%`).
+</div>
 
 ---
 
-## 2. Modulation & Effects (40 Parameters)
+## ✨ Key Features
 
-| Group | Parameters |
+### 🎛️ 3 Sound Engines in One Studio
+| Engine | Description | Highlights |
+| :--- | :--- | :--- |
+| **🎮 Chiptune / SFX** | Classic 8-bit/16-bit synth & SFX generator | 10 waveforms (Square, Pulse PWM, Triangle, Saw, Rev Saw, White/Pink/Metallic/LFSR Noise, Custom 64-step wave), Hard Sync, FM, Sub-Osc, Harmonic Boost |
+| **💾 AdLib OPL2 (YM3812)** | Authentic **Nuked-OPL3** FM chip emulation | All **128 General MIDI instruments + 5 AdLib Percussion voices** (133 patches) with 18-channel polyphony |
+| **🤖 Robot Voice Synth** | Formant-filtered speech & vocoder synth | 3 parallel vocal-tract resonators (`F1/F2/F3`), glottal buzz, consonant noise, **Dalek ring modulation**, 16 voice/syllable modes |
+
+### 🎹 Interactive Piano & MIDI Learning Studio
+- **3-Octave Real-Time Piano UI** with clickable/draggable keys and **Auto-Scroll Octave**
+- **Ergonomic QWERTY Piano** (natural staggered layout):
+  - **White Keys (Home Row)**: `A` `S` `D` `F` `G` `H` `J` `K` `L` `;` `'`
+  - **Black Keys (Top Row)**: `W` `E` · `T` `Y` `U` · `O` `P` · `]`
+  - **Octave Shift**: `Z` (Down) / `X` (Up)
+- **Standard MIDI (`.mid`) Player** (`Load .MID` or built-in `Demo Song`) with **Progress Scrubber** (`<< -5s` / `+5s >>`):
+  - **Mode 1 — Auto Play (Jam)**: Lights up melody (**Cyan**) and bass/drums (**Magenta**) in real time with live **Solfège** (`Do Re Mi Fa Sol La Si`), while you jam live on top. Defaults to **GM Auto** and automatically switches to your newly selected instrument/preset if you change voices mid-song.
+  - **Mode 2 — Learn (Wait Key)**: Highlights target notes/chords in **Gold**, turns held matched keys **Green** (and mismatches **Red**), requires exact simultaneous chord presses before advancing, and tracks **Hits, Misses, Streak & Timing (ms)**.
+
+### 🔊 Master DSP, Presets & Export
+- **40 Modulation Parameters** across 7 groups (Oscillator, Pitch Mod, ADSR Envelope, Cytomic ZDF Filter, Noise & Effects, Stereo & Spatial, Duration & Dynamics)
+- **385 Built-In Presets** across 12 categories (`Arcade`, `Action`, `Movement`, `Sci-Fi`, `AdLib / OPL2`, `Robot Voice`, `UI & Menu`, `Percussion`, `Chiptune Leads`, `Chiptune Bass`, `Ambient & Pads`, `Horror & Boss`, `Misc`) + custom User presets
+- **WAV & MP3 Export**: Export 16-bit, 24-bit, or 32-bit float WAV, or MP3 via `libshine` / `libmp3lame`
+- **Runs Everywhere on Windows**: OpenGL 3.0 with automatic **DirectX 11 (Hardware → WARP)** fallback for Windows Sandbox, VMs, and RDP
+
+---
+
+## 📥 Download
+
+Pre-built Windows x64 binaries are compiled automatically on every commit:
+1. Open the [**Actions**](https://github.com/codeboxqc/PixelWave/actions) tab
+2. Click the latest green **Build PixelWave** run
+3. Download **`PixelWaveStudio-Windows-x64`** under **Artifacts**
+
+---
+
+## 🛠️ Build from Source
+
+### CMake (Recommended)
+CMake automatically fetches all dependencies (`miniaudio`, `nuked_opl3`, `nlohmann/json`, `glfw`, `imgui`, `libshine`):
+
+```powershell
+git clone https://github.com/codeboxqc/PixelWave.git
+cd PixelWave
+cmake -S PixelWave -B PixelWave/build
+cmake --build PixelWave/build --config Release --target PixelWaveStudio
+```
+Executable: `PixelWave/build/Release/PixelWaveStudio.exe`
+
+### Visual Studio (`PixelWave.sln`)
+Run CMake once to fetch/build the static dependencies, then build `PixelWave.sln` (`Release | x64`):
+
+```powershell
+cmake -S PixelWave -B PixelWave/build
+cmake --build PixelWave/build --config Release --target imgui_lib glfw nuked_opl3_lib shine_static
+msbuild PixelWave.sln /p:Configuration=Release /p:Platform=x64 /m
+```
+Executable: `x64/Release/PixelWave.exe`
+
+---
+
+## 📖 Mini-Wiki: Architecture & Controls
+
+| File | Role |
 | :--- | :--- |
-| **A. Oscillator (8)** | Frequency, Fine Tune, Waveform Blend, Pulse Width, Oscillator Phase, Sub-Oscillator Level, Oscillator Detune, Oscillator Mix |
-| **B. Pitch Mod (6)** | Pitch Start, Pitch End, Pitch Sweep, Pitch Sweep Time, Vibrato Depth, Vibrato Speed |
-| **C. Amp & Envelope (7)** | Attack, Decay, Sustain, Release, Master Volume, Tremolo Depth, Tremolo Speed |
-| **D. Filter & Timbre (6)** | Filter Cutoff, Resonance, Filter Env Amount, Filter Sweep Time, Bit Depth, Sample Rate Reduction |
-| **E. Noise & Effects (6)** | Noise Level, Noise Frequency, Noise Color, Distortion, BitCrusher, Ring Modulation |
-| **F. Stereo & Spatial (4)** | Stereo Width, Pan, Delay Mix, Reverb Mix |
-| **G. Duration & Dynamics (3)** | Sound Duration (`0.01s–60s`), Output Gain (`-24 to +12 dB`), Master Dynamics |
+| `AudioEngine.hpp / .cpp` | Lock-free triple-buffered `SynthVoice`, 18-ch MIDI sequencer, Learn Mode matcher & real-time `miniaudio` callback |
+| `AdLibSynth.hpp / .cpp` | `Nuked-OPL3` wrapper + 128 General MIDI & 5 AdLib Percussion OPL2 register patches |
+| `RobotVoiceSynth.hpp / .cpp` | 3-bandpass formant vocal tract synthesizer + glottal pulse/saw + Dalek ring mod |
+| `MidiPlayer.hpp / .cpp` | Standard MIDI (Format 0/1) parser, solfège formatter & built-in demo song |
+| `PresetManager.cpp` / `BuiltinPresets.hpp` | 385 built-in presets + JSON user preset save/load |
+| `UI.hpp / .cpp` | Dear ImGui studio layout, 3-octave piano visualizer, MIDI scrubber & transport |
+| `Application.hpp / .cpp` | GLFW windowing with OpenGL 3.0 + DirectX 11 (Hardware/WARP) fallback |
+| `AudioExporter.hpp / .cpp` | Offline rendering & WAV/MP3 export with decode verification |
+
+### Keyboard Shortcuts
+- `Space`: Play / Stop current sound
+- `A .. '` / `W, E, T, Y, U, O, P, ]`: Ergonomic Piano keys
+- `Z` / `X`: Octave Down / Up
+- `Ctrl+Z` / `Ctrl+Y`: Undo / Redo
+- `Ctrl+S` / `Ctrl+O` / `Ctrl+E`: Save Project / Open Project / Export WAV or MP3
 
 ---
 
-## 3. Interactive Piano & MIDI Modes
+## 📄 License
 
-### 3.1 Ergonomic QWERTY Piano Layout
-Your computer keyboard maps to a natural staggered piano layout:
-- **White Keys (Home Row)**: `A` (C) · `S` (D) · `D` (E) · `F` (F) · `G` (G) · `H` (A) · `J` (B) · `K` (C+1) · `L` (D+1) · `;` (E+1) · `'` (F+1)
-- **Black Keys (Top Row)**: `W` (C#) · `E` (D#) · `T` (F#) · `Y` (G#) · `U` (A#) · `O` (C#+1) · `P` (D#+1) · `]` (F#+1)
-- **Octave Shift**: `Z` (Down) / `X` (Up) or `-` / `=`
-- **Mouse**: Click or drag across the 3-octave UI piano keys.
-
-### 3.2 MIDI Player (`Load .MID` / `Demo Song`)
-- **Song Scrubber**: Drag the `0:00 / 0:00` progress slider or click `<< -5s` / `+5s >>` to jump anywhere in the song.
-- **Voice Mode (`Voice: GM Auto` / `Voice: Selected`)**:
-  - Defaults to **`GM Auto`** (uses the MIDI file's own GM instruments, with Channel 10 on AdLib drums).
-  - Selecting a new AdLib patch, Chiptune waveform, Robot Voice, or Preset automatically switches MIDI to **`Voice: Selected`** (melodic patches override melody; drum patches `128–132` override Channel 10 drums). Click the button anytime to switch back to `GM Auto`.
-
-### 3.3 Mode 1 vs Mode 2
-- **Mode 1: Auto Play (Jam)**:
-  - Plays the MIDI song automatically and lights up keys in real time (**Cyan** = melody/chords, **Magenta** = bass/drums) with live **Solfège** (`Do Re Mi Fa Sol La Si`).
-  - You can jam live on top of the song using the piano or QWERTY keyboard.
-- **Mode 2: Learn (Wait Key)**:
-  - Pauses at each note or chord and highlights the target key(s) in **Gold** with `PRESS: <Note> (<Solfege>)`.
-  - **Simultaneous Chord Detection**: Held matching keys turn **Green**; wrong keys turn **Red** (with no audio output and no advance until the exact chord/note is held).
-  - Tracks **Hits**, **Misses**, **Streak**, and **Timing (ms)**.
-
----
-
-## 4. Presets & Audio Export
-
-- **385 Built-In Presets**: `Arcade`, `Action`, `Movement`, `Sci-Fi`, `AdLib / OPL2`, `Robot Voice`, `UI & Menu`, `Percussion`, `Chiptune Leads`, `Chiptune Bass`, `Ambient & Pads`, `Horror & Boss`, `Misc`.
-- **User Presets**: Save, rename, favorite, and delete custom presets (stored in JSON).
-- **Export (`Ctrl+E`)**:
-  - **WAV**: 16-bit PCM, 24-bit PCM, or 32-bit Float (`44.1 / 48 / 96 kHz`, Mono/Stereo).
-  - **MP3**: Encoded via `libshine` (or system `libmp3lame`) and verified after export.
-
----
-
-## 5. Building & Graphics Fallback
-
-- **Windows Sandbox / VMs / RDP**: If OpenGL 3.0+ is unavailable (`GLFW Error 65542`), `Application.cpp` automatically falls back to **DirectX 11** (`Hardware` → `WARP` software rasterizer) via `imgui_impl_dx11`.
-- **CMake Build**:
-  ```powershell
-  cmake -S PixelWave -B PixelWave/build
-  cmake --build PixelWave/build --config Release --target PixelWaveStudio
-  ```
-- **GitHub Actions**: `.github/workflows/build.yml` automatically builds `PixelWaveStudio.exe` on every push to `main` and uploads it as **`PixelWaveStudio-Windows-x64`**.
+Released under the free & permissive [**MIT License**](LICENSE).

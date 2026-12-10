@@ -45,15 +45,6 @@ public:
         std::string& errOut
     );
 
-    // Non-blocking background export so UI stays responsive with live progress bar
-    bool startExportAsync(const SynthParams& params, const ExportSettings& settings);
-    bool isExporting() const { return exporting_.load(std::memory_order_acquire); }
-    float progress() const { return progress_.load(std::memory_order_relaxed); }
-    bool hasFinishedResult() const { return resultReady_.load(std::memory_order_acquire); }
-    ExportResult consumeResult();
-
-private:
-
     static bool writeMp3File(
         const std::string& path,
         const std::vector<float>& interleaved,
@@ -63,6 +54,15 @@ private:
         std::atomic<float>* progressOut,
         std::string& errOut
     );
+
+    // Non-blocking background export so UI stays responsive with live progress bar
+    bool startExportAsync(const SynthParams& params, const ExportSettings& settings);
+    bool isExporting() const { return exporting_.load(std::memory_order_acquire); }
+    float progress() const { return progress_.load(std::memory_order_relaxed); }
+    bool hasFinishedResult() const { return resultReady_.load(std::memory_order_acquire); }
+    ExportResult consumeResult();
+
+private:
 
     std::thread worker_;
     std::atomic<bool> exporting_{false};

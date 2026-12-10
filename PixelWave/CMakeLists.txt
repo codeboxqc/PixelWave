@@ -167,6 +167,8 @@ add_library(pixelwave_core STATIC
     Filter.cpp
     Effects.cpp
     AdLibSynth.cpp
+    ExtraSynths.cpp
+    TrackerModule.cpp
     MidiPlayer.cpp
     RobotVoiceSynth.cpp
     AudioEngine.cpp
