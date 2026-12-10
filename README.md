@@ -4,6 +4,11 @@
 
 ### Retro Chiptune Synthesizer, AdLib OPL2, Robot Voice & Interactive MIDI Piano Studio
 
+
+
+
+
+
 [![Build PixelWave](https://github.com/codeboxqc/PixelWave/actions/workflows/build.yml/badge.svg)](https://github.com/codeboxqc/PixelWave/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-00d9ff.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-ff4794.svg)](#build-from-source)
@@ -17,6 +22,9 @@
 </div>
 
 ---
+
+
+<img width="2720" height="1530" alt="55629281-84d4-423a-a419-f8d2f94ffab7" src="https://github.com/user-attachments/assets/4b7f2c27-8588-42b9-aad9-1b1f8dd409a8" />
 
 ## ✨ Key Features
 
