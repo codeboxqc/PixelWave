@@ -290,6 +290,8 @@ struct SynthParams {
     float robotFormantShift = 0.0f; // -50..+50%
     float robotBuzz = 65.0f;       // 0..100%
     float robotRingMod = 25.0f;    // 0..100%
+    int arpMode = 0;               // 0=Off, 1=Major(0,4,7), 2=Minor(0,3,7), 3=Oct(0,12), 4=Fifth(0,7), 5=Sus4(0,5,7)
+    float arpRateHz = 60.0f;       // 10..120 Hz (classic NES/C64 50/60 Hz)
     WaveformType primaryWaveform = WaveformType::Square;
     WaveformType secondaryWaveform = WaveformType::Sawtooth;
     bool oscHardSync = false;
@@ -312,6 +314,8 @@ struct SynthParams {
         robotFormantShift = 0.0f;
         robotBuzz = 65.0f;
         robotRingMod = 25.0f;
+        arpMode = 0;
+        arpRateHz = 60.0f;
         oscHardSync = false;
         fmIndex = 0.0f;
         harmonicBoost = 0.0f;
@@ -347,6 +351,8 @@ struct SynthParams {
         robotFormantShift = std::clamp(std::isfinite(robotFormantShift) ? robotFormantShift : 0.0f, -50.0f, 50.0f);
         robotBuzz = std::clamp(std::isfinite(robotBuzz) ? robotBuzz : 65.0f, 0.0f, 100.0f);
         robotRingMod = std::clamp(std::isfinite(robotRingMod) ? robotRingMod : 25.0f, 0.0f, 100.0f);
+        arpMode = std::clamp(arpMode, 0, 5);
+        arpRateHz = std::clamp(std::isfinite(arpRateHz) ? arpRateHz : 60.0f, 5.0f, 120.0f);
         int pw = static_cast<int>(primaryWaveform);
         if (pw < 0 || pw >= static_cast<int>(WaveformType::Count)) primaryWaveform = WaveformType::Square;
         int sw = static_cast<int>(secondaryWaveform);

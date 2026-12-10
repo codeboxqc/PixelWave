@@ -218,4 +218,53 @@ float RobotVoiceSynth::process(
     return static_cast<float>(std::tanh(voice));
 }
 
+float RobotVoiceSynth::processMicSample(
+    float micSample,
+    int presetType,
+    float formantShiftPct,
+    float buzzPct,
+    float ringModPct
+) {
+    const int mode = std::clamp(presetType, 0, kRobotPresetCount - 1);
+    FormantTriplet fmt = kVowelAh;
+    switch (mode) {
+        case 1: fmt = kVowelEe; break;
+        case 2: fmt = kVowelIh; break;
+        case 3: fmt = kVowelOh; break;
+        case 4: fmt = kVowelOo; break;
+        case 5: fmt = kVowelEh; break;
+        case 6: fmt = kVowelAe; break;
+        default: fmt = kVowelAh; break;
+    }
+    const double shiftFactor = std::pow(2.0, std::clamp(static_cast<double>(formantShiftPct), -50.0, 50.0) / 50.0 * 0.65);
+    fmt.f1 *= shiftFactor;
+    fmt.f2 *= shiftFactor;
+    fmt.f3 *= shiftFactor;
+
+    const double buzz = std::clamp(static_cast<double>(buzzPct) * 0.01, 0.0, 1.0);
+    double x = static_cast<double>(micSample) * (1.5 + buzz * 2.5);
+    if (buzz > 0.05) {
+        x = std::tanh(x * (1.0 + buzz * 2.0));
+    }
+
+    formants_[0].setBandpass(sampleRate_, fmt.f1, 5.5);
+    formants_[1].setBandpass(sampleRate_, fmt.f2, 7.5);
+    formants_[2].setBandpass(sampleRate_, fmt.f3, 9.5);
+    double voice = (formants_[0].process(x) * 1.3 + formants_[1].process(x) * 0.9 + formants_[2].process(x) * 0.5) * 1.4;
+
+    // Blend dry/formant based on buzz
+    voice = x * (1.0 - 0.55 * buzz) + voice * (0.55 + 0.45 * buzz);
+
+    // Dalek / metallic ring modulator
+    const double ringMix = std::clamp(static_cast<double>(ringModPct) * 0.01, 0.0, 1.0);
+    if (ringMix > 0.001) {
+        ringPhase_ += 42.0 / sampleRate_;
+        if (ringPhase_ >= 1.0) ringPhase_ -= std::floor(ringPhase_);
+        const double carrier = std::sin(kTwoPi * ringPhase_);
+        voice = voice * (1.0 - ringMix) + (voice * carrier * 1.75) * ringMix;
+    }
+
+    return static_cast<float>(std::tanh(voice));
+}
+
 } // namespace pw

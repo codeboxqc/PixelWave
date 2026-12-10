@@ -36,14 +36,6 @@ public:
 
     static bool verifyExportedFile(const std::string& path, ExportResult& result);
 
-    // Non-blocking background export so UI stays responsive with live progress bar
-    bool startExportAsync(const SynthParams& params, const ExportSettings& settings);
-    bool isExporting() const { return exporting_.load(std::memory_order_acquire); }
-    float progress() const { return progress_.load(std::memory_order_relaxed); }
-    bool hasFinishedResult() const { return resultReady_.load(std::memory_order_acquire); }
-    ExportResult consumeResult();
-
-private:
     static bool writeWavFile(
         const std::string& path,
         const std::vector<float>& interleaved,
@@ -52,6 +44,15 @@ private:
         WavBitDepth bitDepth,
         std::string& errOut
     );
+
+    // Non-blocking background export so UI stays responsive with live progress bar
+    bool startExportAsync(const SynthParams& params, const ExportSettings& settings);
+    bool isExporting() const { return exporting_.load(std::memory_order_acquire); }
+    float progress() const { return progress_.load(std::memory_order_relaxed); }
+    bool hasFinishedResult() const { return resultReady_.load(std::memory_order_acquire); }
+    ExportResult consumeResult();
+
+private:
 
     static bool writeMp3File(
         const std::string& path,

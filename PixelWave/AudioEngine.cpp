@@ -58,6 +58,8 @@ void SynthVoice::trigger(const SynthParams& params, bool snapSmoothers) {
         target_.get(ParamId::SoundDuration)
     );
     envelope_.reset();
+    arpPhase_ = 0.0;
+    arpStep_ = 0;
 
     if (snapSmoothers) {
         for (int i = 0; i < kParamCount; ++i) {
@@ -94,6 +96,8 @@ void SynthVoice::updateTargetParams(const SynthParams& params) {
 void SynthVoice::stop() {
     active_ = false;
     envelope_.reset();
+    arpPhase_ = 0.0;
+    arpStep_ = 0;
 }
 
 void SynthVoice::seek(double timeSec) {
@@ -115,6 +119,8 @@ void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
         if (envelope_.isFinished()) {
             if (loop) {
                 envelope_.reset();
+    arpPhase_ = 0.0;
+    arpStep_ = 0;
                 osc_.setInitialPhase(target_.get(ParamId::OscillatorPhase));
                 robot_.reset();
                 mod_.reset();
@@ -176,9 +182,32 @@ void SynthVoice::renderStereo(float* outInterleaved, size_t frames, bool loop) {
         const double t = envelope_.currentTimeSec();
         const float env = envelope_.nextSample();
 
-        const float modPitchHz = mod_.computePitchHz(
+        float modPitchHz = mod_.computePitchHz(
             t, freqHz, pitchStart, pitchEnd, pitchSweep, pitchSweepTime, vibDepth, vibSpeed
         );
+
+        // Classic NES/C64 50/60 Hz Fast Arpeggiator
+        if (target_.arpMode > 0) {
+            const double arpRate = std::clamp(static_cast<double>(target_.arpRateHz), 5.0, 120.0);
+            arpPhase_ += arpRate / sampleRate_;
+            if (arpPhase_ >= 1.0) {
+                arpPhase_ -= std::floor(arpPhase_);
+                arpStep_ = (arpStep_ + 1) % 3;
+            }
+            static constexpr int kArpTable[6][3] = {
+                {0, 0, 0},   // Off
+                {0, 4, 7},   // Major
+                {0, 3, 7},   // Minor
+                {0, 12, 0},  // Octave
+                {0, 7, 12},  // Fifth + Oct
+                {0, 5, 7}    // Sus4
+            };
+            const int modeIdx = std::clamp(target_.arpMode, 0, 5);
+            const int semi = kArpTable[modeIdx][arpStep_];
+            if (semi != 0) {
+                modPitchHz = static_cast<float>(std::clamp(static_cast<double>(modPitchHz) * std::pow(2.0, static_cast<double>(semi) / 12.0), 20.0, sampleRate_ * 0.45));
+            }
+        }
 
         const float nSample = (noiseLevel > 0.0f) ? (noise_.processColor(noiseColor, noiseFreq) * noiseLevel) : 0.0f;
         const float tremGain = mod_.computeTremoloGain(tremDepth, tremSpeed);
@@ -285,6 +314,37 @@ void SynthVoice::renderOffline(
 AudioEngine::AudioEngine() {
     scopeRing_.fill(0.0f);
     paramBridge_.write(audioParams_);
+    for (auto& pv : polyVoices_) {
+        pv = std::make_unique<SynthVoice>();
+    }
+    // Pre-populate a fun retro 16-step beat + bass pattern
+    for (int s = 0; s < 16; ++s) {
+        seqGrid_[0][static_cast<size_t>(s)].store((s % 4 == 0) ? 1 : 0, std::memory_order_relaxed); // Kick
+        seqGrid_[1][static_cast<size_t>(s)].store((s % 8 == 4) ? 1 : 0, std::memory_order_relaxed); // Snare
+        seqGrid_[2][static_cast<size_t>(s)].store((s % 2 == 0) ? 1 : 0, std::memory_order_relaxed); // Hi-Hat
+        seqGrid_[3][static_cast<size_t>(s)].store((s % 2 == 0) ? 1 : 0, std::memory_order_relaxed); // Bass
+        static constexpr int kDefaultBass[16] = {36, 36, 48, 36, 39, 39, 51, 39, 41, 41, 53, 41, 43, 43, 46, 43};
+        seqBassNotes_[static_cast<size_t>(s)].store(kDefaultBass[s], std::memory_order_relaxed);
+    }
+    // Initialize 10-track Polymorph Song Sequencer
+    for (int t = 0; t < kSongTracks; ++t) {
+        songTracks_[static_cast<size_t>(t)].engineMode.store((t == 1 || t == 2) ? 1 : (t == 3 ? 2 : 0), std::memory_order_relaxed);
+        songTracks_[static_cast<size_t>(t)].instrumentIdx.store(t == 1 ? 38 : (t == 2 ? 128 : (t == 3 ? 10 : 1)), std::memory_order_relaxed);
+        songTracks_[static_cast<size_t>(t)].volumePct.store(85, std::memory_order_relaxed);
+        songTracks_[static_cast<size_t>(t)].muted.store(false, std::memory_order_relaxed);
+        songLastOplNotes_[static_cast<size_t>(t)] = -1;
+        for (int s = 0; s < kSongMaxSteps; ++s) {
+            songTracks_[static_cast<size_t>(t)].notes[static_cast<size_t>(s)].store(-1, std::memory_order_relaxed);
+        }
+    }
+    // Starter 16-step Polymorph pattern (Chiptune Arp + AdLib Bass + AdLib Kick)
+    static constexpr int kLeadDemo[16] = {60, -1, 64, -1, 67, -1, 72, -1, 65, -1, 69, -1, 67, -1, 62, -1};
+    static constexpr int kBassDemo[16] = {36, -1, 36, -1, 43, -1, 36, -1, 41, -1, 41, -1, 43, -1, 38, -1};
+    for (int s = 0; s < 16; ++s) {
+        songTracks_[0].notes[static_cast<size_t>(s)].store(kLeadDemo[s], std::memory_order_relaxed);
+        songTracks_[1].notes[static_cast<size_t>(s)].store(kBassDemo[s], std::memory_order_relaxed);
+        songTracks_[2].notes[static_cast<size_t>(s)].store((s % 4 == 0) ? 36 : -1, std::memory_order_relaxed);
+    }
 }
 
 AudioEngine::~AudioEngine() {
@@ -357,8 +417,20 @@ bool AudioEngine::initialize(int sampleRate, int deviceIndex) {
     }
 
     voice_.prepare(static_cast<double>(sampleRate_));
+    for (auto& pv : polyVoices_) {
+        pv->prepare(static_cast<double>(sampleRate_));
+    }
+    micRobot_.setSampleRate(static_cast<double>(sampleRate_));
+    micRobot_.reset();
+    micFilter_.setSampleRate(static_cast<double>(sampleRate_));
+    micFilter_.reset();
+    micEffects_.setSampleRate(static_cast<double>(sampleRate_));
+    micEffects_.reset();
     midiOpl_.setSampleRate(static_cast<double>(sampleRate_));
     midiOpl_.reset();
+    recBuffer_.assign(static_cast<size_t>(sampleRate_) * 10u * 2u, 0.0f);
+    recActive_.store(false, std::memory_order_release);
+    recFinished_.store(false, std::memory_order_release);
 
     ma_result res = ma_device_init(&context_, &cfg, &device_);
     if (res != MA_SUCCESS) {
@@ -378,6 +450,7 @@ bool AudioEngine::initialize(int sampleRate, int deviceIndex) {
 }
 
 void AudioEngine::shutdown() {
+    setMicVocoderEnabled(false);
     if (deviceInitialized_) {
         ma_device_uninit(&device_);
         deviceInitialized_ = false;
@@ -421,6 +494,192 @@ void AudioEngine::triggerLivePianoNote(int midiNote) { cmdQueue_.push({CmdType::
 void AudioEngine::setLearnKeyState(int midiNote, bool down) {
     const int m = std::clamp(midiNote, 0, 127);
     cmdQueue_.push({CmdType::LearnKeyState, static_cast<double>(m + (down ? 1000 : 0))});
+}
+
+void AudioEngine::startRecording(double durationSec) {
+    if (recActive_.load(std::memory_order_acquire)) return;
+    const size_t maxFrames = recBuffer_.size() / 2u;
+    const size_t wantFrames = static_cast<size_t>(std::llround(std::clamp(durationSec, 0.5, 10.0) * static_cast<double>(sampleRate_)));
+    recTargetFrames_ = std::min(maxFrames, std::max<size_t>(1, wantFrames));
+    recWriteFrames_ = 0;
+    recFinished_.store(false, std::memory_order_release);
+    recRemainingSec_.store(static_cast<double>(recTargetFrames_) / static_cast<double>(sampleRate_), std::memory_order_relaxed);
+    recActive_.store(true, std::memory_order_release);
+}
+
+void AudioEngine::stopRecording() {
+    if (!recActive_.load(std::memory_order_acquire)) return;
+    recActive_.store(false, std::memory_order_release);
+    recRemainingSec_.store(0.0, std::memory_order_relaxed);
+    if (recWriteFrames_ > 0) {
+        recFinished_.store(true, std::memory_order_release);
+    }
+}
+
+std::vector<float> AudioEngine::takeRecordedBuffer() {
+    recFinished_.store(false, std::memory_order_release);
+    const size_t n = std::min(recWriteFrames_ * 2u, recBuffer_.size());
+    return std::vector<float>(recBuffer_.begin(), recBuffer_.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+void AudioEngine::setSequencerPlaying(bool playing) {
+    seqPlaying_.store(playing, std::memory_order_relaxed);
+    if (playing) {
+        seqStepIdx_ = 0;
+        seqStepAccum_ = 10.0; // Fire step 0 immediately on first audio callback
+        seqCurrentStep_.store(0, std::memory_order_relaxed);
+    } else {
+        seqStepAccum_ = 0.0;
+        seqStepIdx_ = 0;
+        seqCurrentStep_.store(0, std::memory_order_relaxed);
+    }
+}
+
+void AudioEngine::setSequencerBpm(float bpm) {
+    seqBpm_.store(std::clamp(bpm, 60.0f, 220.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setSequencerStep(int track, int step, bool active) {
+    if (track < 0 || track >= 4 || step < 0 || step >= 16) return;
+    seqGrid_[static_cast<size_t>(track)][static_cast<size_t>(step)].store(active ? 1 : 0, std::memory_order_relaxed);
+}
+
+bool AudioEngine::sequencerStepActive(int track, int step) const {
+    if (track < 0 || track >= 4 || step < 0 || step >= 16) return false;
+    return seqGrid_[static_cast<size_t>(track)][static_cast<size_t>(step)].load(std::memory_order_relaxed) != 0;
+}
+
+void AudioEngine::setSequencerBassNote(int step, int midiNote) {
+    if (step < 0 || step >= 16) return;
+    seqBassNotes_[static_cast<size_t>(step)].store(std::clamp(midiNote, 24, 72), std::memory_order_relaxed);
+}
+
+int AudioEngine::sequencerBassNote(int step) const {
+    if (step < 0 || step >= 16) return 36;
+    return seqBassNotes_[static_cast<size_t>(step)].load(std::memory_order_relaxed);
+}
+
+void AudioEngine::setSongSeqPlaying(bool playing) {
+    songSeqPlaying_.store(playing, std::memory_order_relaxed);
+    if (playing) {
+        songSeqIdx_ = 0;
+        songSeqAccum_ = 10.0; // Fire step 0 immediately
+        songSeqCurrentStep_.store(0, std::memory_order_relaxed);
+    } else {
+        songSeqAccum_ = 0.0;
+        songSeqIdx_ = 0;
+        songSeqCurrentStep_.store(0, std::memory_order_relaxed);
+        for (int t = 0; t < kSongTracks; ++t) {
+            if (songLastOplNotes_[static_cast<size_t>(t)] >= 0) {
+                midiOpl_.noteOff(t, songLastOplNotes_[static_cast<size_t>(t)]);
+                songLastOplNotes_[static_cast<size_t>(t)] = -1;
+            }
+        }
+    }
+}
+
+void AudioEngine::setSongSeqBpm(float bpm) {
+    songSeqBpm_.store(std::clamp(bpm, 60.0f, 220.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setSongSeqLength(int steps) {
+    songSeqLength_.store(std::clamp(steps, 4, kSongMaxSteps), std::memory_order_relaxed);
+}
+
+void AudioEngine::setSongTrackConfig(int track, int engineMode, int instrumentIdx, int volumePct, bool muted) {
+    if (track < 0 || track >= kSongTracks) return;
+    auto& tr = songTracks_[static_cast<size_t>(track)];
+    tr.engineMode.store(std::clamp(engineMode, 0, 2), std::memory_order_relaxed);
+    tr.instrumentIdx.store(std::max(0, instrumentIdx), std::memory_order_relaxed);
+    tr.volumePct.store(std::clamp(volumePct, 0, 100), std::memory_order_relaxed);
+    tr.muted.store(muted, std::memory_order_relaxed);
+}
+
+void AudioEngine::getSongTrackConfig(int track, int& engineMode, int& instrumentIdx, int& volumePct, bool& muted) const {
+    if (track < 0 || track >= kSongTracks) return;
+    const auto& tr = songTracks_[static_cast<size_t>(track)];
+    engineMode = tr.engineMode.load(std::memory_order_relaxed);
+    instrumentIdx = tr.instrumentIdx.load(std::memory_order_relaxed);
+    volumePct = tr.volumePct.load(std::memory_order_relaxed);
+    muted = tr.muted.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::setSongStepNote(int track, int step, int midiNote) {
+    if (track < 0 || track >= kSongTracks || step < 0 || step >= kSongMaxSteps) return;
+    songTracks_[static_cast<size_t>(track)].notes[static_cast<size_t>(step)].store(
+        (midiNote < 0) ? -1 : std::clamp(midiNote, 12, 108),
+        std::memory_order_relaxed
+    );
+}
+
+int AudioEngine::songStepNote(int track, int step) const {
+    if (track < 0 || track >= kSongTracks || step < 0 || step >= kSongMaxSteps) return -1;
+    return songTracks_[static_cast<size_t>(track)].notes[static_cast<size_t>(step)].load(std::memory_order_relaxed);
+}
+
+void AudioEngine::captureCallback(ma_device* pDevice, void* /*pOutput*/, const void* pInput, ma_uint32 frameCount) {
+    auto* self = static_cast<AudioEngine*>(pDevice->pUserData);
+    const auto* in = static_cast<const float*>(pInput);
+    if (!self || !in) return;
+    for (ma_uint32 i = 0; i < frameCount; ++i) {
+        self->micRing_.push(in[i]);
+    }
+}
+
+bool AudioEngine::setMicVocoderEnabled(bool enable) {
+    if (enable == micEnabled_.load(std::memory_order_relaxed)) return true;
+    if (!enable) {
+        micEnabled_.store(false, std::memory_order_release);
+        if (captureInitialized_) {
+            ma_device_uninit(&captureDevice_);
+            captureInitialized_ = false;
+        }
+        return true;
+    }
+
+    if (!contextInitialized_) {
+        refreshDevices();
+        if (!contextInitialized_) return false;
+    }
+
+    ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+    cfg.capture.format = ma_format_f32;
+    cfg.capture.channels = 1;
+    cfg.sampleRate = static_cast<ma_uint32>(sampleRate_);
+    cfg.dataCallback = &AudioEngine::captureCallback;
+    cfg.pUserData = this;
+    cfg.periodSizeInFrames = 256;
+
+    if (ma_device_init(&context_, &cfg, &captureDevice_) != MA_SUCCESS) {
+        lastError_ = "No microphone capture device available.";
+        return false;
+    }
+    captureInitialized_ = true;
+    if (ma_device_start(&captureDevice_) != MA_SUCCESS) {
+        ma_device_uninit(&captureDevice_);
+        captureInitialized_ = false;
+        lastError_ = "Failed to start microphone capture device.";
+        return false;
+    }
+    micEnabled_.store(true, std::memory_order_release);
+    return true;
+}
+
+void AudioEngine::triggerPolyNote(const SynthParams& params) {
+    size_t chosen = 0;
+    uint32_t oldest = UINT32_MAX;
+    for (size_t i = 0; i < kPolyVoiceCount; ++i) {
+        if (!polyVoices_[i]->isActive()) {
+            chosen = i;
+            break;
+        }
+        if (polyAges_[i] < oldest) {
+            oldest = polyAges_[i];
+            chosen = i;
+        }
+    }
+    polyAges_[chosen] = ++polyAgeCounter_;
+    polyVoices_[chosen]->trigger(params, true);
 }
 
 void AudioEngine::updateNoteBitmasks() {
@@ -539,9 +798,7 @@ void AudioEngine::advanceMidiEvents(double dtSec) {
                         noteParams.set(ParamId::PitchStart, noteHz);
                         noteParams.set(ParamId::PitchEnd, noteHz);
                     }
-                    voice_.trigger(noteParams, true);
-                    rtPlaying_ = true;
-                    rtPaused_ = false;
+                    triggerPolyNote(noteParams);
                 }
             }
             if (playOnOpl) {
@@ -739,7 +996,21 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
                 midiUseSelectedAtomic_.store(midiUseSelected_, std::memory_order_relaxed);
                 break;
             case CmdType::LiveNote: {
-                // Used in AutoPlay / Jam mode
+                // Polyphonic live chord/note playback on Chiptune, Robot Voice, or AdLib
+                const int note = std::clamp(static_cast<int>(std::llround(cmd.value)), 12, 108);
+                const float noteHz = 440.0f * std::pow(2.0f, static_cast<float>(note - 69) / 12.0f);
+                const float prevF = std::max(20.0f, audioParams_.get(ParamId::Frequency));
+                const float ratio = noteHz / prevF;
+                SynthParams np = audioParams_;
+                np.set(ParamId::Frequency, noteHz);
+                if (std::abs(np.get(ParamId::PitchSweep)) >= 1.0f) {
+                    np.set(ParamId::PitchStart, std::clamp(np.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+                    np.set(ParamId::PitchEnd, std::clamp(np.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+                } else {
+                    np.set(ParamId::PitchStart, noteHz);
+                    np.set(ParamId::PitchEnd, noteHz);
+                }
+                triggerPolyNote(np);
                 break;
             }
             case CmdType::LearnKeyState: {
@@ -787,9 +1058,7 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
                                         np.set(ParamId::PitchStart, noteHz);
                                         np.set(ParamId::PitchEnd, noteHz);
                                     }
-                                    voice_.trigger(np, true);
-                                    rtPlaying_ = true;
-                                    rtPaused_ = false;
+                                    triggerPolyNote(np);
                                 }
                             }
                             if (playOnOpl) {
@@ -823,10 +1092,180 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
         std::memset(outInterleaved, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
     }
 
-    // 3b. Advance MIDI sequencer & mix 18-channel OPL3 MIDI output
+    // 3b. Mix 8-voice polyphonic pool (for live chords + Chiptune/Robot MIDI)
+    {
+        size_t offset = 0;
+        while (offset < frames) {
+            const size_t n = std::min<size_t>(512, frames - offset);
+            for (size_t v = 0; v < kPolyVoiceCount; ++v) {
+                if (polyVoices_[v]->isActive()) {
+                    polyVoices_[v]->renderStereo(polyScratch_.data(), n, false);
+                    for (size_t i = 0; i < n; ++i) {
+                        outInterleaved[(offset + i) * 2] = std::clamp(outInterleaved[(offset + i) * 2] + polyScratch_[i * 2] * 0.70f, -0.988f, 0.988f);
+                        outInterleaved[(offset + i) * 2 + 1] = std::clamp(outInterleaved[(offset + i) * 2 + 1] + polyScratch_[i * 2 + 1] * 0.70f, -0.988f, 0.988f);
+                    }
+                }
+            }
+            offset += n;
+        }
+    }
+
+    // 3c. Advance 16-Step Chiptune Sequencer (8-bit Chiptune Drums + Bass via polyVoices_)
+    const bool seqActive = seqPlaying_.load(std::memory_order_relaxed);
+    if (seqActive) {
+        const double sr = static_cast<double>(std::max(8000, sampleRate_));
+        const double bpm = static_cast<double>(seqBpm_.load(std::memory_order_relaxed));
+        const double stepSec = 60.0 / (bpm * 4.0); // 16th note
+        seqStepAccum_ += static_cast<double>(frames) / sr;
+        if (seqStepAccum_ >= stepSec) {
+            if (seqStepAccum_ > stepSec * 2.0) seqStepAccum_ = 0.0;
+            else seqStepAccum_ -= stepSec;
+
+            const int step = seqStepIdx_;
+            seqCurrentStep_.store(step, std::memory_order_relaxed);
+
+            if (seqGrid_[0][static_cast<size_t>(step)].load(std::memory_order_relaxed)) {
+                SynthParams kp;
+                kp.primaryWaveform = WaveformType::Triangle;
+                kp.secondaryWaveform = WaveformType::Square;
+                kp.set(ParamId::WaveformBlend, 25.0f);
+                kp.set(ParamId::Frequency, 55.0f);
+                kp.set(ParamId::PitchStart, 220.0f);
+                kp.set(ParamId::PitchEnd, 42.0f);
+                kp.set(ParamId::PitchSweep, 100.0f);
+                kp.set(ParamId::PitchSweepTime, 75.0f);
+                kp.set(ParamId::Attack, 1.0f);
+                kp.set(ParamId::Decay, 120.0f);
+                kp.set(ParamId::Sustain, 10.0f);
+                kp.set(ParamId::Release, 60.0f);
+                kp.set(ParamId::SoundDuration, 0.19f);
+                kp.set(ParamId::MasterVolume, 92.0f);
+                triggerPolyNote(kp);
+            }
+            if (seqGrid_[1][static_cast<size_t>(step)].load(std::memory_order_relaxed)) {
+                SynthParams sp;
+                sp.primaryWaveform = WaveformType::WhiteNoise;
+                sp.secondaryWaveform = WaveformType::Triangle;
+                sp.set(ParamId::WaveformBlend, 20.0f);
+                sp.set(ParamId::Frequency, 200.0f);
+                sp.set(ParamId::NoiseLevel, 85.0f);
+                sp.set(ParamId::NoiseFrequency, 3400.0f);
+                sp.set(ParamId::Attack, 1.0f);
+                sp.set(ParamId::Decay, 100.0f);
+                sp.set(ParamId::Sustain, 5.0f);
+                sp.set(ParamId::Release, 60.0f);
+                sp.set(ParamId::SoundDuration, 0.16f);
+                sp.set(ParamId::BitDepth, 8.0f);
+                sp.set(ParamId::MasterVolume, 82.0f);
+                triggerPolyNote(sp);
+            }
+            if (seqGrid_[2][static_cast<size_t>(step)].load(std::memory_order_relaxed)) {
+                SynthParams hp;
+                hp.primaryWaveform = WaveformType::MetallicNoise;
+                hp.set(ParamId::Frequency, 1400.0f);
+                hp.set(ParamId::NoiseLevel, 90.0f);
+                hp.set(ParamId::NoiseFrequency, 9000.0f);
+                hp.set(ParamId::Attack, 1.0f);
+                hp.set(ParamId::Decay, 35.0f);
+                hp.set(ParamId::Sustain, 0.0f);
+                hp.set(ParamId::Release, 25.0f);
+                hp.set(ParamId::SoundDuration, 0.06f);
+                hp.set(ParamId::MasterVolume, 68.0f);
+                triggerPolyNote(hp);
+            }
+            if (seqGrid_[3][static_cast<size_t>(step)].load(std::memory_order_relaxed)) {
+                const int bassMidi = seqBassNotes_[static_cast<size_t>(step)].load(std::memory_order_relaxed);
+                const float bassHz = 440.0f * std::pow(2.0f, static_cast<float>(bassMidi - 69) / 12.0f);
+                SynthParams bp;
+                bp.primaryWaveform = WaveformType::Pulse;
+                bp.secondaryWaveform = WaveformType::Sawtooth;
+                bp.set(ParamId::WaveformBlend, 30.0f);
+                bp.set(ParamId::PulseWidth, 25.0f);
+                bp.set(ParamId::Frequency, bassHz);
+                bp.set(ParamId::Attack, 2.0f);
+                bp.set(ParamId::Decay, 110.0f);
+                bp.set(ParamId::Sustain, 20.0f);
+                bp.set(ParamId::Release, 55.0f);
+                bp.set(ParamId::SoundDuration, 0.17f);
+                bp.set(ParamId::FilterCutoff, 3200.0f);
+                bp.set(ParamId::Resonance, 22.0f);
+                bp.set(ParamId::MasterVolume, 85.0f);
+                triggerPolyNote(bp);
+            }
+            seqStepIdx_ = (seqStepIdx_ + 1) % 16;
+        }
+    }
+
+    // 3c2. Advance 10-Track Polymorph Song Sequencer
+    const bool songActive = songSeqPlaying_.load(std::memory_order_relaxed);
+    if (songActive) {
+        const double sr = static_cast<double>(std::max(8000, sampleRate_));
+        const double bpm = static_cast<double>(songSeqBpm_.load(std::memory_order_relaxed));
+        const double stepSec = 60.0 / (bpm * 4.0);
+        const int len = std::clamp(songSeqLength_.load(std::memory_order_relaxed), 4, kSongMaxSteps);
+        songSeqAccum_ += static_cast<double>(frames) / sr;
+        if (songSeqAccum_ >= stepSec) {
+            if (songSeqAccum_ > stepSec * 2.0) songSeqAccum_ = 0.0;
+            else songSeqAccum_ -= stepSec;
+
+            const int st = songSeqIdx_ % len;
+            songSeqCurrentStep_.store(st, std::memory_order_relaxed);
+
+            for (int t = 0; t < kSongTracks; ++t) {
+                const auto& tr = songTracks_[static_cast<size_t>(t)];
+                const int prevNote = songLastOplNotes_[static_cast<size_t>(t)];
+                if (prevNote >= 0) {
+                    midiOpl_.noteOff((tr.instrumentIdx.load(std::memory_order_relaxed) >= 128) ? 9 : t, prevNote);
+                    songLastOplNotes_[static_cast<size_t>(t)] = -1;
+                }
+                if (tr.muted.load(std::memory_order_relaxed)) continue;
+                const int note = tr.notes[static_cast<size_t>(st)].load(std::memory_order_relaxed);
+                if (note < 0) continue;
+
+                const int eng = tr.engineMode.load(std::memory_order_relaxed);
+                const int inst = tr.instrumentIdx.load(std::memory_order_relaxed);
+                const int vol = tr.volumePct.load(std::memory_order_relaxed);
+                const float noteHz = 440.0f * std::pow(2.0f, static_cast<float>(note - 69) / 12.0f);
+
+                if (eng == 1) {
+                    // AdLib OPL2 (channel 9 for drum patches 128..132, else dedicated channel t)
+                    const int ch = (inst >= 128) ? 9 : t;
+                    const int vel = std::clamp(vol * 127 / 100, 1, 127);
+                    midiOpl_.noteOn(ch, std::clamp(inst, 0, kAdLibPatchCount - 1), note, vel);
+                    songLastOplNotes_[static_cast<size_t>(t)] = note;
+                } else {
+                    SynthParams sp;
+                    sp.resetDefaults();
+                    if (eng == 2) {
+                        sp.synthMode = SynthEngineMode::RobotVoice;
+                        sp.robotPresetType = std::clamp(inst, 0, kRobotPresetCount - 1);
+                    } else {
+                        sp.synthMode = SynthEngineMode::Chiptune;
+                        sp.primaryWaveform = static_cast<WaveformType>(std::clamp(inst, 0, static_cast<int>(WaveformType::Count) - 1));
+                        sp.set(ParamId::PulseWidth, 25.0f);
+                    }
+                    sp.set(ParamId::Frequency, noteHz);
+                    sp.set(ParamId::PitchStart, noteHz);
+                    sp.set(ParamId::PitchEnd, noteHz);
+                    sp.set(ParamId::Attack, 2.0f);
+                    sp.set(ParamId::Decay, 120.0f);
+                    sp.set(ParamId::Sustain, 35.0f);
+                    sp.set(ParamId::Release, 75.0f);
+                    sp.set(ParamId::SoundDuration, static_cast<float>(std::clamp(stepSec * 1.15, 0.08, 0.8)));
+                    sp.set(ParamId::MasterVolume, static_cast<float>(vol));
+                    triggerPolyNote(sp);
+                }
+            }
+            songSeqIdx_ = (st + 1) % len;
+        }
+    }
+
+    // 3d. Advance MIDI sequencer & mix 18-channel OPL3 MIDI/Sequencer output
     if (midiPlaying_ && !midiPaused_) {
         const double dt = static_cast<double>(frames) / static_cast<double>(std::max(8000, sampleRate_));
         advanceMidiEvents(dt);
+    }
+    if ((midiPlaying_ && !midiPaused_) || songActive) {
         for (uint32_t i = 0; i < frames; ++i) {
             float ml = 0.0f, mr = 0.0f;
             midiOpl_.renderSample(ml, mr);
@@ -835,6 +1274,41 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
         }
     }
     updateNoteBitmasks();
+
+    // 3e. Live Microphone -> Robot / Dalek Vocoder
+    if (micEnabled_.load(std::memory_order_acquire)) {
+        const float cutoff = audioParams_.get(ParamId::FilterCutoff);
+        const float res = audioParams_.get(ParamId::Resonance);
+        const float bits = audioParams_.get(ParamId::BitDepth);
+        const float srRed = audioParams_.get(ParamId::SampleRateReduction);
+        const float dist = audioParams_.get(ParamId::Distortion);
+        const float crush = audioParams_.get(ParamId::BitCrusher);
+        const float ring = audioParams_.get(ParamId::RingModulation);
+        const float width = audioParams_.get(ParamId::StereoWidth);
+        const float pan = audioParams_.get(ParamId::Pan);
+        const float delay = audioParams_.get(ParamId::DelayMix);
+        const float reverb = audioParams_.get(ParamId::ReverbMix);
+        const float gain = audioParams_.get(ParamId::OutputGain);
+        const float dyn = audioParams_.get(ParamId::MasterDynamics);
+
+        for (uint32_t i = 0; i < frames; ++i) {
+            float micIn = 0.0f;
+            if (micRing_.pop(micIn)) {
+                float rv = micRobot_.processMicSample(
+                    micIn,
+                    audioParams_.robotPresetType,
+                    audioParams_.robotFormantShift,
+                    audioParams_.robotBuzz,
+                    audioParams_.robotRingMod
+                );
+                float ml = rv, mr = rv;
+                micFilter_.process(ml, mr, cutoff, res, bits, srRed);
+                micEffects_.process(ml, mr, 0.0f, dist, crush, ring, width, pan, delay, reverb, gain, dyn);
+                outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + ml * 0.85f, -0.988f, 0.988f);
+                outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + mr * 0.85f, -0.988f, 0.988f);
+            }
+        }
+    }
 
     // 4. Optional Audio Device Test Tone (440 Hz clean sine ping with envelope)
     if (testToneRemaining_ > 0) {
@@ -846,6 +1320,22 @@ void AudioEngine::processAudioCallback(float* outInterleaved, uint32_t frames) {
             if (testTonePhase_ >= 1.0) testTonePhase_ -= 1.0;
             outInterleaved[i * 2] = std::clamp(outInterleaved[i * 2] + s, -0.988f, 0.988f);
             outInterleaved[i * 2 + 1] = std::clamp(outInterleaved[i * 2 + 1] + s, -0.988f, 0.988f);
+        }
+    }
+
+    // 4b. Live 10-second audio capture (zero allocations)
+    if (recActive_.load(std::memory_order_acquire)) {
+        const size_t avail = (recTargetFrames_ > recWriteFrames_) ? (recTargetFrames_ - recWriteFrames_) : 0;
+        const size_t toCopy = std::min<size_t>(frames, avail);
+        if (toCopy > 0) {
+            std::memcpy(recBuffer_.data() + recWriteFrames_ * 2u, outInterleaved, toCopy * 2u * sizeof(float));
+            recWriteFrames_ += toCopy;
+        }
+        const size_t rem = (recTargetFrames_ > recWriteFrames_) ? (recTargetFrames_ - recWriteFrames_) : 0;
+        recRemainingSec_.store(static_cast<double>(rem) / static_cast<double>(std::max(8000, sampleRate_)), std::memory_order_relaxed);
+        if (rem == 0) {
+            recActive_.store(false, std::memory_order_release);
+            recFinished_.store(true, std::memory_order_release);
         }
     }
 

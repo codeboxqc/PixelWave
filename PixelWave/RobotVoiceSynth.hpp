@@ -26,6 +26,15 @@ public:
         float ringModPct
     );
 
+    // Live microphone -> Robot / Dalek vocoder processing
+    float processMicSample(
+        float micSample,
+        int presetType,
+        float formantShiftPct,
+        float buzzPct,
+        float ringModPct
+    );
+
 private:
     struct BiquadBandpass {
         double x1 = 0.0, x2 = 0.0;

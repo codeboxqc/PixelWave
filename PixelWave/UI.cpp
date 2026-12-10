@@ -5,6 +5,11 @@
 
 #include "imgui.h"
 
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
@@ -173,31 +178,36 @@ void StudioUI::handleKeyboardShortcuts() {
         openExportPopup_ = true;
     }
 
-    // Ergonomic Piano QWERTY Layout (Home Row A..' = White Keys, Top Row W..]= Black Keys)
+    // Full 37-Key 3-Row Piano QWERTY Layout (`..=, Q..\, A..' covering all 37 keys 0..36)
     if (!io.KeyCtrl && !io.KeyAlt) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z) || ImGui::IsKeyPressed(ImGuiKey_Minus)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z)) {
             pianoBaseOctave_ = std::max(1, pianoBaseOctave_ - 1);
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_X) || ImGui::IsKeyPressed(ImGuiKey_Equal)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_X)) {
             pianoBaseOctave_ = std::min(6, pianoBaseOctave_ + 1);
         }
 
         struct KeyMapEntry { ImGuiKey key; int semitoneOffset; };
-        static constexpr KeyMapEntry kPianoKeys[] = {
-            // Home row: White keys (C .. F+1)
-            {ImGuiKey_A, 0},  {ImGuiKey_S, 2},  {ImGuiKey_D, 4},  {ImGuiKey_F, 5},
-            {ImGuiKey_G, 7},  {ImGuiKey_H, 9},  {ImGuiKey_J, 11}, {ImGuiKey_K, 12},
-            {ImGuiKey_L, 14}, {ImGuiKey_Semicolon, 16}, {ImGuiKey_Apostrophe, 17},
-            // Top row: Black keys in real piano positions (C#, D#, F#, G#, A#, C#+1, D#+1, F#+1)
-            {ImGuiKey_W, 1},  {ImGuiKey_E, 3},
-            {ImGuiKey_T, 6},  {ImGuiKey_Y, 8},  {ImGuiKey_U, 10},
-            {ImGuiKey_O, 13}, {ImGuiKey_P, 15},
-            {ImGuiKey_RightBracket, 18}
+        static constexpr KeyMapEntry kPianoKeys[37] = {
+            // Row 1: ` .. = (0..12)
+            {ImGuiKey_GraveAccent, 0}, {ImGuiKey_1, 1}, {ImGuiKey_2, 2}, {ImGuiKey_3, 3},
+            {ImGuiKey_4, 4}, {ImGuiKey_5, 5}, {ImGuiKey_6, 6}, {ImGuiKey_7, 7},
+            {ImGuiKey_8, 8}, {ImGuiKey_9, 9}, {ImGuiKey_0, 10}, {ImGuiKey_Minus, 11},
+            {ImGuiKey_Equal, 12},
+            // Row 2: Q .. \ (13..25)
+            {ImGuiKey_Q, 13}, {ImGuiKey_W, 14}, {ImGuiKey_E, 15}, {ImGuiKey_R, 16},
+            {ImGuiKey_T, 17}, {ImGuiKey_Y, 18}, {ImGuiKey_U, 19}, {ImGuiKey_I, 20},
+            {ImGuiKey_O, 21}, {ImGuiKey_P, 22}, {ImGuiKey_LeftBracket, 23},
+            {ImGuiKey_RightBracket, 24}, {ImGuiKey_Backslash, 25},
+            // Row 3: A .. ' (26..36)
+            {ImGuiKey_A, 26}, {ImGuiKey_S, 27}, {ImGuiKey_D, 28}, {ImGuiKey_F, 29},
+            {ImGuiKey_G, 30}, {ImGuiKey_H, 31}, {ImGuiKey_J, 32}, {ImGuiKey_K, 33},
+            {ImGuiKey_L, 34}, {ImGuiKey_Semicolon, 35}, {ImGuiKey_Apostrophe, 36}
         };
 
         const int baseMidi = (pianoBaseOctave_ + 1) * 12;
         if (baseMidi != prevPianoKeyBaseMidi_) {
-            for (size_t i = 0; i < 19; ++i) {
+            for (size_t i = 0; i < 37; ++i) {
                 if (prevPianoKeyDown_[i]) {
                     audio_.setLearnKeyState(prevPianoKeyBaseMidi_ + kPianoKeys[i].semitoneOffset, false);
                     prevPianoKeyDown_[i] = false;
@@ -207,7 +217,7 @@ void StudioUI::handleKeyboardShortcuts() {
         }
 
         const bool inLearnMode = audio_.isMidiPlaying() && (audio_.midiMode() == MidiPlayMode::LearnWait);
-        for (size_t i = 0; i < 19; ++i) {
+        for (size_t i = 0; i < 37; ++i) {
             const auto& entry = kPianoKeys[i];
             const int midi = baseMidi + entry.semitoneOffset;
             const bool isDown = ImGui::IsKeyDown(entry.key);
@@ -227,6 +237,47 @@ void StudioUI::handleKeyboardShortcuts() {
 
 void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     handleKeyboardShortcuts();
+
+    // Poll finished 10-second live recording -> save auto-incremented WAV to <exe_dir>/wax/
+    if (audio_.hasFinishedRecording()) {
+        std::vector<float> recBuf = audio_.takeRecordedBuffer();
+        if (!recBuf.empty()) {
+            std::filesystem::path waxDir;
+#ifdef _WIN32
+            char exePath[MAX_PATH] = "";
+            if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+                waxDir = std::filesystem::path(exePath).parent_path() / "wax";
+            } else {
+                waxDir = std::filesystem::current_path() / "wax";
+            }
+#else
+            waxDir = std::filesystem::current_path() / "wax";
+#endif
+            std::error_code ec;
+            std::filesystem::create_directories(waxDir, ec);
+
+            std::filesystem::path outPath;
+            for (int idx = 1; idx <= 9999; ++idx) {
+                char fname[32];
+                std::snprintf(fname, sizeof(fname), "rec_%04d.wav", idx);
+                auto cand = waxDir / fname;
+                if (!std::filesystem::exists(cand, ec)) {
+                    outPath = cand;
+                    break;
+                }
+            }
+
+            std::string err;
+            if (!outPath.empty() && AudioExporter::writeWavFile(outPath.string(), recBuf, audio_.sampleRate(), 2, WavBitDepth::PCM16, err)) {
+                const double recSec = static_cast<double>(recBuf.size() / 2u) / static_cast<double>(std::max(8000, audio_.sampleRate()));
+                char msg[320];
+                std::snprintf(msg, sizeof(msg), "Recorded %.1fs -> %s", recSec, outPath.string().c_str());
+                setStatus(msg, false);
+            } else {
+                setStatus("Recording save failed: " + (err.empty() ? "unknown error" : err), true);
+            }
+        }
+    }
 
     // Poll finished background export job
     if (exporter_.hasFinishedResult()) {
@@ -259,9 +310,10 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     const float totalW = ImGui::GetContentRegionAvail().x;
     const float totalH = ImGui::GetContentRegionAvail().y;
     const float topH = 42.0f;
-    const float pianoH = showPiano_ ? 172.0f : 0.0f;
+    const bool showRoll = showPiano_ && showFallingNotes_ && audio_.isMidiPlaying() && !midiNoteBars_.empty();
+    const float pianoH = showPiano_ ? (showRoll ? 260.0f : 172.0f) : 0.0f;
     const float bottomH = 82.0f;
-    const float midH = std::max(180.0f, totalH - topH - pianoH - bottomH - (showPiano_ ? 18.0f : 12.0f));
+    const float midH = std::max(160.0f, totalH - topH - pianoH - bottomH - (showPiano_ ? 18.0f : 12.0f));
 
     // A. TOP TOOLBAR
     ImGui::BeginChild("##TopToolbar", ImVec2(totalW, topH), true, ImGuiWindowFlags_NoScrollbar);
@@ -305,6 +357,8 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     drawProjectModal();
     drawSavePresetModal();
     drawRenamePresetModal();
+    drawSequencerWindow();
+    drawSongStudioWindow();
 
     ImGui::End();
 }
@@ -368,6 +422,33 @@ void StudioUI::drawTopToolbar(float /*width*/) {
     ImGui::SameLine();
     if (ImGui::Button("Restart")) audio_.restart();
     ImGui::SameLine();
+
+    // Flashing Red 10s Record Button -> saves to <exe_dir>/wax/rec_XXXX.wav
+    {
+        const bool isRec = audio_.isRecording();
+        ImVec4 recColor(0.80f, 0.12f, 0.15f, 1.0f);
+        char recLabel[32] = "REC 10s";
+        if (isRec) {
+            const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(ImGui::GetTime() * 10.0));
+            recColor = ImVec4(0.45f + 0.55f * pulse, 0.06f + 0.14f * pulse, 0.08f + 0.10f * pulse, 1.0f);
+            std::snprintf(recLabel, sizeof(recLabel), "REC %.1fs", audio_.recordingRemainingSec());
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button, recColor);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.95f, 0.22f, 0.24f, 1.0f));
+        if (ImGui::Button(recLabel)) {
+            if (isRec) {
+                audio_.stopRecording();
+            } else {
+                audio_.startRecording(10.0);
+                setStatus("Recording 10s live audio to wax/...");
+            }
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Record up to 10 seconds of live audio and auto-save incremented WAV into the 'wax' folder next to the exe.");
+        }
+    }
+    ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
 
@@ -394,7 +475,39 @@ void StudioUI::drawTopToolbar(float /*width*/) {
     ImGui::SameLine();
     ImGui::Checkbox("Piano", &showPiano_);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Show/hide interactive Piano Keyboard & 2-row PC keyboard synth.");
+        ImGui::SetTooltip("Show/hide interactive Piano Keyboard & 3-row PC keyboard synth.");
+    }
+    ImGui::SameLine();
+    const bool micOn = audio_.isMicVocoderEnabled();
+    if (micOn) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.20f, 0.85f, 1.0f));
+    if (ImGui::Button(micOn ? "Mic Vocoder: ON" : "Mic Vocoder")) {
+        if (!audio_.setMicVocoderEnabled(!micOn)) {
+            setStatus("Mic Vocoder failed: " + audio_.lastError(), true);
+        } else {
+            setStatus(!micOn ? "Live Mic -> Robot/Dalek Vocoder active!" : "Mic Vocoder stopped.");
+        }
+    }
+    if (micOn) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Route live microphone through the Robot Voice formant & Dalek ring-modulator (recorded by REC 10s).");
+    }
+    ImGui::SameLine();
+    if (showSequencer_) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.52f, 0.72f, 1.0f));
+    if (ImGui::Button("16-Step Seq")) {
+        showSequencer_ = !showSequencer_;
+    }
+    if (showSequencer_) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Open the 16-Step Chiptune Drum & Bass Sequencer.");
+    }
+    ImGui::SameLine();
+    if (showSongStudio_) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.25f, 0.55f, 1.0f));
+    if (ImGui::Button("Song Studio (10-Trk)")) {
+        showSongStudio_ = !showSongStudio_;
+    }
+    if (showSongStudio_) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Open the 10-Track Polymorph Song Sequencer (Chiptune / AdLib OPL2 / Robot Voice).");
     }
 }
 
@@ -525,6 +638,25 @@ void StudioUI::drawLeftPanel() {
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) undoStack_.push(project_.params);
     } // end Chiptune mode
+
+    // Classic NES/C64 50/60 Hz Arpeggiator
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.0f, 0.90f, 1.0f, 1.0f), "ARPEGGIATOR (NES/C64)");
+    ImGui::Separator();
+    static constexpr const char* kArpModes[6] = {
+        "Off", "Major (0-4-7)", "Minor (0-3-7)", "Octave (0-12)", "Fifth (0-7-12)", "Sus4 (0-5-7)"
+    };
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##ArpMode", &project_.params.arpMode, kArpModes, 6)) {
+        markWaveformDirty(true);
+    }
+    if (project_.params.arpMode > 0) {
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::SliderFloat("##ArpRate", &project_.params.arpRateHz, 5.0f, 120.0f, "Arp Rate: %.0f Hz")) {
+            markWaveformDirty(false);
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) undoStack_.push(project_.params);
+    }
 
     // Quick Noise Generator access
     ImGui::Spacing();
@@ -1182,7 +1314,13 @@ void StudioUI::playPianoNote(int midiNote) {
     }
     audio_.updateParams(project_.params);
     audio_.triggerLivePianoNote(midiNote);
-    audio_.restart();
+    if (showSongStudio_) {
+        audio_.setSongStepNote(selectedSongTrack_, songStepCursor_, midiNote);
+        if (songStepRec_) {
+            const int len = std::max(4, audio_.songSeqLength());
+            songStepCursor_ = (songStepCursor_ + 1) % len;
+        }
+    }
     waveformDirty_ = true;
 }
 
@@ -1210,6 +1348,8 @@ void StudioUI::drawPianoPanel(float /*width*/) {
     }
     ImGui::SameLine();
     ImGui::Checkbox("Auto-Scroll", &autoScrollPiano_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Falling Notes", &showFallingNotes_);
     ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
@@ -1241,7 +1381,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
         }
         if (focusMidi >= 24 && focusMidi <= 108) {
             const int curMin = (pianoBaseOctave_ + 1) * 12;
-            const int curMax = curMin + 18; // Keep inside ergonomic A..' / W..] keyboard range!
+            const int curMax = curMin + 36; // Full 37-key range (`..=, Q..\, A..')
             if (focusMidi < curMin || focusMidi > curMax) {
                 const int targetOct = std::clamp((focusMidi / 12) - 1, 1, 6);
                 pianoBaseOctave_ = targetOct;
@@ -1269,6 +1409,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
             std::string err;
             if (MidiParser::loadFromFile(fileBuf, song, &err)) {
                 loadedMidiTitle_ = song.title;
+                rebuildMidiNoteBars(song);
                 audio_.loadMidiSong(song);
                 audio_.midiPlay();
                 setStatus("Loaded MIDI: " + song.title);
@@ -1282,6 +1423,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
     if (ImGui::Button("Demo Song")) {
         MidiSong demo = MidiParser::createBuiltInDemo();
         loadedMidiTitle_ = demo.title;
+        rebuildMidiNoteBars(demo);
         audio_.loadMidiSong(demo);
         audio_.midiPlay();
         setStatus("Loaded built-in MIDI demo.");
@@ -1310,11 +1452,23 @@ void StudioUI::drawPianoPanel(float /*width*/) {
 
     // Live Solfege & Teaching HUD
     if (audio_.isMidiPlaying() && midiModeUi_ == 1) {
+        static constexpr const char* kOffsetLabels[37] = {
+            "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=",
+            "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\",
+            "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'"
+        };
+        const int baseM = (pianoBaseOctave_ + 1) * 12;
         std::string targets;
         for (int m = 0; m < 128; ++m) {
             if (hasNote(tLo, tHi, m)) {
                 if (!targets.empty()) targets += " + ";
                 targets += formatMidiNoteWithSolfege(m);
+                const int off = m - baseM;
+                if (off >= 0 && off < 37) {
+                    targets += " [";
+                    targets += kOffsetLabels[off];
+                    targets += "]";
+                }
             }
         }
         if (targets.empty()) targets = "...";
@@ -1335,7 +1489,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
         ImGui::TextColored(ImVec4(0.0f, 0.90f, 1.0f, 1.0f), "%s: %s",
                            loadedMidiTitle_.c_str(), playing.empty() ? "(playing)" : playing.c_str());
     } else {
-        ImGui::TextDisabled("MIDI: %s  |  White: [A..']  Black: [W,E  T,Y,U  O,P  ]]  Oct: [Z/X]", loadedMidiTitle_.c_str());
+        ImGui::TextDisabled("MIDI: %s  |  Keys: [`..=] [Q..\\\\] [A..']  |  Oct: [Z/X]", loadedMidiTitle_.c_str());
     }
 
     // Header row 3: MIDI Song Progress Meter / Scrubber + Voice Override Toggle
@@ -1386,10 +1540,18 @@ void StudioUI::drawPianoPanel(float /*width*/) {
     }
 
     // Piano canvas (3 octaves + top C = 37 keys: 22 white, 15 black)
+    // Optional Synthesia Falling Notes Roll directly above the 37 keys
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float canvasW = std::max(300.0f, avail.x);
-    const float canvasH = std::max(54.0f, avail.y - 2.0f);
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float totalCanvasH = std::max(54.0f, avail.y - 2.0f);
+    const bool drawRoll = showFallingNotes_ && audio_.isMidiPlaying() && !midiNoteBars_.empty() && totalCanvasH > 120.0f;
+    const float rollH = drawRoll ? 86.0f : 0.0f;
+    const float canvasH = std::max(54.0f, totalCanvasH - rollH);
+    const ImVec2 rollP0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p0(rollP0.x, rollP0.y + rollH);
+    if (drawRoll) {
+        ImGui::Dummy(ImVec2(canvasW, rollH));
+    }
     ImGui::InvisibleButton("##PianoCanvas", ImVec2(canvasW, canvasH));
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1405,12 +1567,18 @@ void StudioUI::drawPianoPanel(float /*width*/) {
     };
 
     struct KeyMapHint { int offset; const char* label; ImGuiKey key; };
-    static constexpr KeyMapHint kHints[] = {
-        {0, "A", ImGuiKey_A},   {1, "W", ImGuiKey_W},   {2, "S", ImGuiKey_S},   {3, "E", ImGuiKey_E},
-        {4, "D", ImGuiKey_D},   {5, "F", ImGuiKey_F},   {6, "T", ImGuiKey_T},   {7, "G", ImGuiKey_G},
-        {8, "Y", ImGuiKey_Y},   {9, "H", ImGuiKey_H},   {10, "U", ImGuiKey_U},  {11, "J", ImGuiKey_J},
-        {12, "K", ImGuiKey_K},  {13, "O", ImGuiKey_O},  {14, "L", ImGuiKey_L},  {15, "P", ImGuiKey_P},
-        {16, ";", ImGuiKey_Semicolon}, {17, "'", ImGuiKey_Apostrophe}, {18, "]", ImGuiKey_RightBracket}
+    static constexpr KeyMapHint kHints[37] = {
+        {0, "`", ImGuiKey_GraveAccent}, {1, "1", ImGuiKey_1}, {2, "2", ImGuiKey_2}, {3, "3", ImGuiKey_3},
+        {4, "4", ImGuiKey_4}, {5, "5", ImGuiKey_5}, {6, "6", ImGuiKey_6}, {7, "7", ImGuiKey_7},
+        {8, "8", ImGuiKey_8}, {9, "9", ImGuiKey_9}, {10, "0", ImGuiKey_0}, {11, "-", ImGuiKey_Minus},
+        {12, "=", ImGuiKey_Equal},
+        {13, "Q", ImGuiKey_Q}, {14, "W", ImGuiKey_W}, {15, "E", ImGuiKey_E}, {16, "R", ImGuiKey_R},
+        {17, "T", ImGuiKey_T}, {18, "Y", ImGuiKey_Y}, {19, "U", ImGuiKey_U}, {20, "I", ImGuiKey_I},
+        {21, "O", ImGuiKey_O}, {22, "P", ImGuiKey_P}, {23, "[", ImGuiKey_LeftBracket},
+        {24, "]", ImGuiKey_RightBracket}, {25, "\\", ImGuiKey_Backslash},
+        {26, "A", ImGuiKey_A}, {27, "S", ImGuiKey_S}, {28, "D", ImGuiKey_D}, {29, "F", ImGuiKey_F},
+        {30, "G", ImGuiKey_G}, {31, "H", ImGuiKey_H}, {32, "J", ImGuiKey_J}, {33, "K", ImGuiKey_K},
+        {34, "L", ImGuiKey_L}, {35, ";", ImGuiKey_Semicolon}, {36, "'", ImGuiKey_Apostrophe}
     };
 
     const ImGuiIO& io = ImGui::GetIO();
@@ -1448,6 +1616,78 @@ void StudioUI::drawPianoPanel(float /*width*/) {
             const float cx = p0.x + static_cast<float>(wIdx) * whiteW;
             blacks.push_back({midi, k, ImVec2(cx - blackW * 0.5f, p0.y), ImVec2(cx + blackW * 0.5f, p0.y + blackH), true});
         }
+    }
+
+    // Draw Synthesia Falling Notes Piano Roll above keys
+    if (drawRoll) {
+        dl->AddRectFilled(rollP0, ImVec2(rollP0.x + canvasW, rollP0.y + rollH), IM_COL32(14, 17, 26, 255));
+        dl->AddLine(ImVec2(rollP0.x, rollP0.y + rollH - 1.0f), ImVec2(rollP0.x + canvasW, rollP0.y + rollH - 1.0f), IM_COL32(0, 210, 255, 160), 1.5f);
+        dl->PushClipRect(rollP0, ImVec2(rollP0.x + canvasW, rollP0.y + rollH), true);
+
+        static constexpr ImU32 kPitchColors[12] = {
+            IM_COL32(0, 210, 255, 230),   // C  (Do)  - Cyan
+            IM_COL32(80, 170, 255, 230),  // C#       - Light Blue
+            IM_COL32(70, 225, 165, 230),  // D  (Re)  - Mint
+            IM_COL32(120, 235, 120, 230), // D#       - Light Green
+            IM_COL32(165, 235, 70, 230),  // E  (Mi)  - Lime
+            IM_COL32(255, 175, 55, 230),  // F  (Fa)  - Amber
+            IM_COL32(255, 130, 75, 230),  // F#       - Coral
+            IM_COL32(255, 90, 145, 230),  // G  (Sol) - Pink
+            IM_COL32(235, 95, 210, 230),  // G#       - Orchid
+            IM_COL32(175, 115, 255, 230), // A  (La)  - Violet
+            IM_COL32(130, 140, 255, 230), // A#       - Indigo
+            IM_COL32(95, 200, 235, 230)   // B  (Si)  - Sky
+        };
+
+        const bool isLearnRoll = audio_.isMidiPlaying() && (audio_.midiMode() == MidiPlayMode::LearnWait);
+        const double curPos = audio_.midiPositionSec();
+        constexpr double kLookaheadSec = 2.5;
+        for (const auto& bar : midiNoteBars_) {
+            if (bar.endSec < curPos || bar.startSec > curPos + kLookaheadSec) continue;
+            if (bar.midiNote < baseMidi || bar.midiNote >= baseMidi + kNumKeys) continue;
+
+            float kx0 = 0.0f, kx1 = 0.0f;
+            bool foundKey = false;
+            for (const auto& bk : blacks) {
+                if (bk.midi == bar.midiNote) { kx0 = bk.a.x + 1.0f; kx1 = bk.b.x - 1.0f; foundKey = true; break; }
+            }
+            if (!foundKey) {
+                for (const auto& wk : whites) {
+                    if (wk.midi == bar.midiNote) { kx0 = wk.a.x + 2.0f; kx1 = wk.b.x - 2.0f; foundKey = true; break; }
+                }
+            }
+            if (!foundKey) continue;
+
+            const float yBot = rollP0.y + rollH - static_cast<float>((bar.startSec - curPos) / kLookaheadSec) * rollH;
+            const float yTop = rollP0.y + rollH - static_cast<float>((bar.endSec - curPos) / kLookaheadSec) * rollH;
+            const float clampedTop = std::min(yBot - 5.0f, std::max(rollP0.y, yTop));
+            const float clampedBot = std::min(rollP0.y + rollH, yBot);
+            if (clampedBot <= clampedTop) continue;
+
+            const bool isCurrentTarget = isLearnRoll && hasNote(tLo, tHi, bar.midiNote) && (bar.startSec <= curPos + 0.04);
+            const bool isHeldTarget = isCurrentTarget && hasNote(hLo, hHi, bar.midiNote);
+            ImU32 barCol = kPitchColors[bar.midiNote % 12];
+            if (bar.isBass && !isCurrentTarget) {
+                // Slightly softer shade for left-hand bass backing
+                barCol = IM_COL32(165, 95, 195, 195);
+            }
+            if (isCurrentTarget) {
+                barCol = isHeldTarget ? IM_COL32(60, 235, 110, 255) : IM_COL32(255, 215, 40, 255);
+            }
+
+            dl->AddRectFilled(ImVec2(kx0, clampedTop), ImVec2(kx1, clampedBot), barCol, 3.0f);
+            if (isCurrentTarget) {
+                dl->AddRect(ImVec2(kx0, clampedTop), ImVec2(kx1, clampedBot), IM_COL32(255, 255, 255, 255), 3.0f, 0, 2.0f);
+            } else {
+                dl->AddRect(ImVec2(kx0, clampedTop), ImVec2(kx1, clampedBot), IM_COL32(15, 18, 28, 180), 3.0f, 0, 1.0f);
+            }
+            if ((clampedBot - clampedTop) >= 13.0f && (kx1 - kx0) >= 16.0f) {
+                char nLbl[12];
+                formatNote(bar.midiNote, nLbl, sizeof(nLbl));
+                dl->AddText(ImVec2(kx0 + 2.0f, clampedBot - 13.0f), IM_COL32(10, 14, 22, 240), nLbl);
+            }
+        }
+        dl->PopClipRect();
     }
 
     // Mouse hit-testing (black keys first, then white keys)
@@ -1510,7 +1750,10 @@ void StudioUI::drawPianoPanel(float /*width*/) {
                     3.0f, ImDrawFlags_RoundCornersBottom, (midiTarget || (inLearnMode && heldLearn)) ? 2.5f : 1.0f);
 
         if (const char* hint = hintForOffset(wk.offset)) {
-            dl->AddText(ImVec2(wk.a.x + whiteW * 0.35f, wk.b.y - 28.0f), IM_COL32(90, 100, 120, 220), hint);
+            const ImU32 blueCol = (userActive || midiMelody || (inLearnMode && heldLearn))
+                                ? IM_COL32(10, 35, 115, 255)
+                                : IM_COL32(20, 95, 255, 255);
+            dl->AddText(ImVec2(wk.a.x + whiteW * 0.34f, wk.b.y - 30.0f), blueCol, hint);
         }
         if (wk.offset % 12 == 0) {
             char lbl[12];
@@ -1538,9 +1781,407 @@ void StudioUI::drawPianoPanel(float /*width*/) {
                     2.0f, ImDrawFlags_RoundCornersBottom, (midiTarget || (inLearnMode && heldLearn)) ? 2.0f : 1.0f);
 
         if (const char* hint = hintForOffset(bk.offset)) {
-            dl->AddText(ImVec2(bk.a.x + blackW * 0.28f, bk.b.y - 16.0f), IM_COL32(210, 215, 230, 220), hint);
+    dl->AddText(ImVec2(bk.a.x + blackW * 0.28f, bk.b.y - 16.0f), IM_COL32(95, 185, 255, 255), hint);
         }
     }
+}
+
+void StudioUI::rebuildMidiNoteBars(const MidiSong& song) {
+    midiNoteBars_.clear();
+    double activeStart[16][128]{};
+    bool activeOn[16][128]{};
+    for (const auto& ev : song.events) {
+        const uint8_t ch = ev.channel & 0x0Fu;
+        const uint8_t n = ev.data1 & 0x7Fu;
+        if (ch == 9) continue; // skip percussion bars
+        if (ev.type == 0x90u) {
+            activeStart[ch][n] = ev.timeSec;
+            activeOn[ch][n] = true;
+        } else if (ev.type == 0x80u && activeOn[ch][n]) {
+            activeOn[ch][n] = false;
+            midiNoteBars_.push_back({activeStart[ch][n], std::max(activeStart[ch][n] + 0.08, ev.timeSec), n, (ch == 1 || n < 55)});
+        }
+    }
+}
+
+void StudioUI::drawSequencerWindow() {
+    if (!showSequencer_) return;
+    auto getPresetsDir = []() -> std::filesystem::path {
+        std::filesystem::path dir;
+#ifdef _WIN32
+        char exePath[MAX_PATH] = "";
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            dir = std::filesystem::path(exePath).parent_path() / "presets";
+        } else {
+            dir = std::filesystem::current_path() / "presets";
+        }
+#else
+        dir = std::filesystem::current_path() / "presets";
+#endif
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir;
+    };
+
+    ImGui::SetNextWindowSize(ImVec2(680.0f, 260.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("16-Step Chiptune Sequencer", &showSequencer_)) {
+        bool playing = audio_.isSequencerPlaying();
+        if (ImGui::Button(playing ? "Stop Seq" : "Play Seq")) {
+            audio_.setSequencerPlaying(!playing);
+        }
+        ImGui::SameLine();
+        float bpm = audio_.sequencerBpm();
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::SliderFloat("BPM", &bpm, 60.0f, 220.0f, "%.0f BPM")) {
+            audio_.setSequencerBpm(bpm);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save 16-Step")) {
+#ifdef _WIN32
+            const auto dir = getPresetsDir();
+            const std::string initDir = dir.string();
+            char fileBuf[512] = "pattern_01.pwseq.json";
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = "PixelWave Seq (*.pwseq.json)\0*.pwseq.json\0JSON Files (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = sizeof(fileBuf);
+            ofn.lpstrInitialDir = initDir.c_str();
+            ofn.lpstrDefExt = "pwseq.json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+            if (GetSaveFileNameA(&ofn)) {
+                nlohmann::json j;
+                j["bpm"] = audio_.sequencerBpm();
+                for (int tr = 0; tr < 4; ++tr) {
+                    nlohmann::json row = nlohmann::json::array();
+                    for (int st = 0; st < 16; ++st) row.push_back(audio_.sequencerStepActive(tr, st) ? 1 : 0);
+                    j["tracks"].push_back(row);
+                }
+                nlohmann::json bnotes = nlohmann::json::array();
+                for (int st = 0; st < 16; ++st) bnotes.push_back(audio_.sequencerBassNote(st));
+                j["bass_notes"] = bnotes;
+                std::ofstream ofs(fileBuf);
+                if (ofs) {
+                    ofs << j.dump(2);
+                    setStatus(std::string("Saved 16-step pattern: ") + fileBuf);
+                }
+            }
+#endif
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Load 16-Step")) {
+#ifdef _WIN32
+            const auto dir = getPresetsDir();
+            const std::string initDir = dir.string();
+            char fileBuf[512] = "";
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = "PixelWave Seq (*.pwseq.json)\0*.pwseq.json\0JSON Files (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = sizeof(fileBuf);
+            ofn.lpstrInitialDir = initDir.c_str();
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameA(&ofn)) {
+                std::ifstream ifs(fileBuf);
+                if (ifs) {
+                    try {
+                        auto j = nlohmann::json::parse(ifs);
+                        if (j.contains("bpm")) audio_.setSequencerBpm(j["bpm"].get<float>());
+                        if (j.contains("tracks") && j["tracks"].is_array()) {
+                            for (int tr = 0; tr < 4 && tr < static_cast<int>(j["tracks"].size()); ++tr) {
+                                for (int st = 0; st < 16 && st < static_cast<int>(j["tracks"][tr].size()); ++st) {
+                                    audio_.setSequencerStep(tr, st, j["tracks"][tr][st].get<int>() != 0);
+                                }
+                            }
+                        }
+                        if (j.contains("bass_notes") && j["bass_notes"].is_array()) {
+                            for (int st = 0; st < 16 && st < static_cast<int>(j["bass_notes"].size()); ++st) {
+                                audio_.setSequencerBassNote(st, j["bass_notes"][st].get<int>());
+                            }
+                        }
+                        setStatus(std::string("Loaded 16-step pattern: ") + fileBuf);
+                    } catch (...) {
+                        setStatus("Failed to parse 16-step pattern JSON.", true);
+                    }
+                }
+            }
+#endif
+        }
+        ImGui::SameLine();
+        const int curStep = audio_.currentSequencerStep();
+        ImGui::TextDisabled("Step %02d/16", curStep + 1);
+        ImGui::Separator();
+
+        static constexpr const char* kTrackNames[4] = {"Kick  ", "Snare ", "HiHat ", "Bass  "};
+        for (int tr = 0; tr < 4; ++tr) {
+            ImGui::Text("%s", kTrackNames[tr]);
+            for (int st = 0; st < 16; ++st) {
+                ImGui::SameLine();
+                const bool active = audio_.sequencerStepActive(tr, st);
+                const bool isPlayhead = playing && (curStep == st);
+                ImVec4 col = active ? ImVec4(0.0f, 0.72f, 0.88f, 1.0f) : ImVec4(0.18f, 0.20f, 0.28f, 1.0f);
+                if (isPlayhead) {
+                    col = active ? ImVec4(1.0f, 0.82f, 0.22f, 1.0f) : ImVec4(0.38f, 0.42f, 0.52f, 1.0f);
+                }
+                ImGui::PushStyleColor(ImGuiCol_Button, col);
+                char btnId[32];
+                std::snprintf(btnId, sizeof(btnId), "%s##sq_%d_%d", active ? "X" : ".", tr, st);
+                if (ImGui::Button(btnId, ImVec2(28.0f, 24.0f))) {
+                    audio_.setSequencerStep(tr, st, !active);
+                }
+                ImGui::PopStyleColor();
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void StudioUI::drawSongStudioWindow() {
+    if (!showSongStudio_) return;
+
+    auto getPresetsDir = []() -> std::filesystem::path {
+        std::filesystem::path dir;
+#ifdef _WIN32
+        char exePath[MAX_PATH] = "";
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            dir = std::filesystem::path(exePath).parent_path() / "presets";
+        } else {
+            dir = std::filesystem::current_path() / "presets";
+        }
+#else
+        dir = std::filesystem::current_path() / "presets";
+#endif
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir;
+    };
+
+    auto shortNote = [](int midi, char* out, size_t sz) {
+        if (midi < 0) { std::snprintf(out, sz, "---"); return; }
+        static constexpr const char* kN[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+        std::snprintf(out, sz, "%s%d", kN[midi % 12], (midi / 12) - 1);
+    };
+
+    ImGui::SetNextWindowSize(ImVec2(1080.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("10-Track Polymorph Song Studio (Chiptune / AdLib / Robot)", &showSongStudio_)) {
+        bool playing = audio_.isSongSeqPlaying();
+        if (ImGui::Button(playing ? "Stop Song" : "Play Song")) {
+            audio_.setSongSeqPlaying(!playing);
+        }
+        ImGui::SameLine();
+        float bpm = audio_.songSeqBpm();
+        ImGui::SetNextItemWidth(115.0f);
+        if (ImGui::SliderFloat("##SongBpm", &bpm, 60.0f, 220.0f, "%.0f BPM")) {
+            audio_.setSongSeqBpm(bpm);
+        }
+        ImGui::SameLine();
+        int len = audio_.songSeqLength();
+        ImGui::SetNextItemWidth(95.0f);
+        if (ImGui::SliderInt("##SongLen", &len, 8, AudioEngine::kSongMaxSteps, "%d Steps")) {
+            audio_.setSongSeqLength(len);
+        }
+        ImGui::SameLine();
+        if (songStepRec_) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.16f, 0.20f, 1.0f));
+        if (ImGui::Button(songStepRec_ ? "Step-Rec Keys: ON" : "Step-Rec Keys")) {
+            songStepRec_ = !songStepRec_;
+        }
+        if (songStepRec_) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("When ON, pressing any Piano/QWERTY key writes that note into the selected Track & Step cursor and advances.");
+
+        ImGui::SameLine();
+        if (ImGui::Button("Rest (---)")) {
+            audio_.setSongStepNote(selectedSongTrack_, songStepCursor_, -1);
+            songStepCursor_ = (songStepCursor_ + 1) % std::max(4, len);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear Trk")) {
+            for (int st = 0; st < AudioEngine::kSongMaxSteps; ++st) {
+                audio_.setSongStepNote(selectedSongTrack_, st, -1);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save Song")) {
+#ifdef _WIN32
+            const auto dir = getPresetsDir();
+            const std::string initDir = dir.string();
+            char fileBuf[512] = "polymorph_song.pwsong.json";
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = "PixelWave Song (*.pwsong.json)\0*.pwsong.json\0JSON Files (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = sizeof(fileBuf);
+            ofn.lpstrInitialDir = initDir.c_str();
+            ofn.lpstrDefExt = "pwsong.json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+            if (GetSaveFileNameA(&ofn)) {
+                nlohmann::json j;
+                j["bpm"] = audio_.songSeqBpm();
+                j["length"] = audio_.songSeqLength();
+                j["tracks"] = nlohmann::json::array();
+                for (int tr = 0; tr < AudioEngine::kSongTracks; ++tr) {
+                    int eng = 0, inst = 0, vol = 85;
+                    bool muted = false;
+                    audio_.getSongTrackConfig(tr, eng, inst, vol, muted);
+                    nlohmann::json jt;
+                    jt["engine"] = eng;
+                    jt["instrument"] = inst;
+                    jt["volume"] = vol;
+                    jt["muted"] = muted;
+                    jt["notes"] = nlohmann::json::array();
+                    for (int st = 0; st < AudioEngine::kSongMaxSteps; ++st) {
+                        jt["notes"].push_back(audio_.songStepNote(tr, st));
+                    }
+                    j["tracks"].push_back(jt);
+                }
+                std::ofstream ofs(fileBuf);
+                if (ofs) {
+                    ofs << j.dump(2);
+                    setStatus(std::string("Saved 10-track song: ") + fileBuf);
+                }
+            }
+#endif
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Load Song")) {
+#ifdef _WIN32
+            const auto dir = getPresetsDir();
+            const std::string initDir = dir.string();
+            char fileBuf[512] = "";
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = "PixelWave Song (*.pwsong.json)\0*.pwsong.json\0JSON Files (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = sizeof(fileBuf);
+            ofn.lpstrInitialDir = initDir.c_str();
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameA(&ofn)) {
+                std::ifstream ifs(fileBuf);
+                if (ifs) {
+                    try {
+                        auto j = nlohmann::json::parse(ifs);
+                        if (j.contains("bpm")) audio_.setSongSeqBpm(j["bpm"].get<float>());
+                        if (j.contains("length")) audio_.setSongSeqLength(j["length"].get<int>());
+                        if (j.contains("tracks") && j["tracks"].is_array()) {
+                            for (int tr = 0; tr < AudioEngine::kSongTracks && tr < static_cast<int>(j["tracks"].size()); ++tr) {
+                                const auto& jt = j["tracks"][tr];
+                                audio_.setSongTrackConfig(
+                                    tr,
+                                    jt.value("engine", 0),
+                                    jt.value("instrument", 0),
+                                    jt.value("volume", 85),
+                                    jt.value("muted", false)
+                                );
+                                if (jt.contains("notes") && jt["notes"].is_array()) {
+                                    for (int st = 0; st < AudioEngine::kSongMaxSteps && st < static_cast<int>(jt["notes"].size()); ++st) {
+                                        audio_.setSongStepNote(tr, st, jt["notes"][st].get<int>());
+                                    }
+                                }
+                            }
+                        }
+                        setStatus(std::string("Loaded 10-track song: ") + fileBuf);
+                    } catch (...) {
+                        setStatus("Failed to parse 10-track song JSON.", true);
+                    }
+                }
+            }
+#endif
+        }
+
+        const int curPlayStep = audio_.currentSongSeqStep();
+        ImGui::Separator();
+
+        ImGui::BeginChild("##SongTracksScroll", ImVec2(0.0f, 0.0f), false, ImGuiWindowFlags_HorizontalScrollbar);
+        for (int tr = 0; tr < AudioEngine::kSongTracks; ++tr) {
+            int eng = 0, inst = 0, vol = 85;
+            bool muted = false;
+            audio_.getSongTrackConfig(tr, eng, inst, vol, muted);
+            const bool isSelTrk = (tr == selectedSongTrack_);
+
+            char trLbl[24];
+            std::snprintf(trLbl, sizeof(trLbl), "T%02d", tr + 1);
+            if (isSelTrk) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.72f, 0.90f, 1.0f));
+            if (ImGui::Button(trLbl, ImVec2(34.0f, 24.0f))) {
+                selectedSongTrack_ = tr;
+            }
+            if (isSelTrk) ImGui::PopStyleColor();
+
+            ImGui::SameLine();
+            char mId[24];
+            std::snprintf(mId, sizeof(mId), "%s##sm_%d", muted ? "M" : " ", tr);
+            if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.18f, 0.22f, 1.0f));
+            if (ImGui::Button(mId, ImVec2(22.0f, 24.0f))) {
+                audio_.setSongTrackConfig(tr, eng, inst, vol, !muted);
+            }
+            if (muted) ImGui::PopStyleColor();
+
+            ImGui::SameLine();
+            static constexpr const char* kEngNames[3] = {"Chip", "AdLib", "Robot"};
+            char engId[24];
+            std::snprintf(engId, sizeof(engId), "##se_%d", tr);
+            ImGui::SetNextItemWidth(68.0f);
+            if (ImGui::Combo(engId, &eng, kEngNames, 3)) {
+                const int maxI = (eng == 1) ? (kAdLibPatchCount - 1) : (eng == 2 ? (kRobotPresetCount - 1) : (static_cast<int>(WaveformType::Count) - 1));
+                audio_.setSongTrackConfig(tr, eng, std::clamp(inst, 0, maxI), vol, muted);
+            }
+
+            ImGui::SameLine();
+            char instId[24];
+            std::snprintf(instId, sizeof(instId), "##si_%d", tr);
+            ImGui::SetNextItemWidth(145.0f);
+            const char* curInstName = (eng == 1) ? getAdLibPatch(inst).name
+                                    : (eng == 2) ? robotPresetName(inst)
+                                    : waveformName(static_cast<WaveformType>(std::clamp(inst, 0, static_cast<int>(WaveformType::Count) - 1)));
+            if (ImGui::BeginCombo(instId, curInstName)) {
+                const int count = (eng == 1) ? kAdLibPatchCount : (eng == 2 ? kRobotPresetCount : static_cast<int>(WaveformType::Count));
+                for (int k = 0; k < count; ++k) {
+                    const char* itemN = (eng == 1) ? getAdLibPatch(k).name
+                                      : (eng == 2) ? robotPresetName(k)
+                                      : waveformName(static_cast<WaveformType>(k));
+                    if (ImGui::Selectable(itemN, k == inst)) {
+                        audio_.setSongTrackConfig(tr, eng, k, vol, muted);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::SameLine();
+            char volId[24];
+            std::snprintf(volId, sizeof(volId), "##sv_%d", tr);
+            ImGui::SetNextItemWidth(48.0f);
+            if (ImGui::SliderInt(volId, &vol, 0, 100, "%d%%")) {
+                audio_.setSongTrackConfig(tr, eng, inst, vol, muted);
+            }
+
+            for (int st = 0; st < len; ++st) {
+                ImGui::SameLine();
+                const int note = audio_.songStepNote(tr, st);
+                const bool isPlayhead = playing && (curPlayStep == st);
+                const bool isCursor = (tr == selectedSongTrack_ && st == songStepCursor_);
+                ImVec4 col = (note >= 0) ? ImVec4(0.14f, 0.56f, 0.72f, 1.0f) : ImVec4(0.16f, 0.18f, 0.25f, 1.0f);
+                if (isCursor) col = ImVec4(0.85f, 0.30f, 0.60f, 1.0f);
+                if (isPlayhead) col = (note >= 0) ? ImVec4(1.0f, 0.82f, 0.22f, 1.0f) : ImVec4(0.36f, 0.40f, 0.50f, 1.0f);
+
+                char nLbl[16];
+                shortNote(note, nLbl, sizeof(nLbl));
+                char cellId[32];
+                std::snprintf(cellId, sizeof(cellId), "%s##sc_%d_%d", nLbl, tr, st);
+                ImGui::PushStyleColor(ImGuiCol_Button, col);
+                if (ImGui::Button(cellId, ImVec2(34.0f, 24.0f))) {
+                    selectedSongTrack_ = tr;
+                    songStepCursor_ = st;
+                    if (note >= 0) {
+                        lastPianoMidi_ = note;
+                    }
+                }
+                if (ImGui::IsItemClicked(1)) {
+                    audio_.setSongStepNote(tr, st, -1); // Right-click clears note
+                }
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 } // namespace pw

@@ -121,6 +121,8 @@ private:
     FilterStage filter_;
     EffectsChain effects_;
     std::array<ParameterSmoother, kParamCount> smoothers_{};
+    double arpPhase_ = 0.0;
+    int arpStep_ = 0;
 };
 
 struct AudioDeviceInfo {
@@ -171,6 +173,44 @@ public:
     void midiSetUseSelectedInstrument(bool useSelected);
     void triggerLivePianoNote(int midiNote);
     void setLearnKeyState(int midiNote, bool down);
+
+    // 10-second live audio recorder (real-time safe, preallocated)
+    void startRecording(double durationSec = 10.0);
+    void stopRecording();
+    bool isRecording() const { return recActive_.load(std::memory_order_acquire); }
+    double recordingRemainingSec() const { return recRemainingSec_.load(std::memory_order_relaxed); }
+    bool hasFinishedRecording() const { return recFinished_.load(std::memory_order_acquire); }
+    std::vector<float> takeRecordedBuffer();
+
+    // 16-Step Chiptune Sequencer
+    void setSequencerPlaying(bool playing);
+    bool isSequencerPlaying() const { return seqPlaying_.load(std::memory_order_relaxed); }
+    void setSequencerBpm(float bpm);
+    float sequencerBpm() const { return seqBpm_.load(std::memory_order_relaxed); }
+    void setSequencerStep(int track, int step, bool active);
+    bool sequencerStepActive(int track, int step) const;
+    void setSequencerBassNote(int step, int midiNote);
+    int sequencerBassNote(int step) const;
+    int currentSequencerStep() const { return seqCurrentStep_.load(std::memory_order_relaxed); }
+
+    // 10-Track Polymorph Song Sequencer (Chiptune / AdLib OPL2 / Robot Voice)
+    static constexpr int kSongTracks = 10;
+    static constexpr int kSongMaxSteps = 32;
+    void setSongSeqPlaying(bool playing);
+    bool isSongSeqPlaying() const { return songSeqPlaying_.load(std::memory_order_relaxed); }
+    void setSongSeqBpm(float bpm);
+    float songSeqBpm() const { return songSeqBpm_.load(std::memory_order_relaxed); }
+    void setSongSeqLength(int steps);
+    int songSeqLength() const { return songSeqLength_.load(std::memory_order_relaxed); }
+    int currentSongSeqStep() const { return songSeqCurrentStep_.load(std::memory_order_relaxed); }
+    void setSongTrackConfig(int track, int engineMode, int instrumentIdx, int volumePct, bool muted);
+    void getSongTrackConfig(int track, int& engineMode, int& instrumentIdx, int& volumePct, bool& muted) const;
+    void setSongStepNote(int track, int step, int midiNote);
+    int songStepNote(int track, int step) const;
+
+    // Live Microphone -> Robot / Dalek Vocoder
+    bool setMicVocoderEnabled(bool enable);
+    bool isMicVocoderEnabled() const { return micEnabled_.load(std::memory_order_relaxed); }
 
     // Atomic telemetry read by UI thread
     bool isPlaying() const { return isPlaying_.load(std::memory_order_relaxed); }
@@ -231,12 +271,15 @@ private:
     };
 
     static void dataCallback(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount);
+    static void captureCallback(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount);
     void processAudioCallback(float* outInterleaved, uint32_t frames);
 
     ma_context context_{};
     bool contextInitialized_ = false;
     ma_device device_{};
     bool deviceInitialized_ = false;
+    ma_device captureDevice_{};
+    bool captureInitialized_ = false;
 
     std::vector<AudioDeviceInfo> devices_;
     std::vector<ma_device_id> deviceIds_;
@@ -246,11 +289,51 @@ private:
 
     // Audio-thread-owned state (never touched directly by UI while device runs)
     SynthVoice voice_;
+    static constexpr size_t kPolyVoiceCount = 8;
+    std::array<std::unique_ptr<SynthVoice>, kPolyVoiceCount> polyVoices_;
+    std::array<uint32_t, kPolyVoiceCount> polyAges_{};
+    uint32_t polyAgeCounter_ = 0;
+    std::array<float, 1024> polyScratch_{};
     SynthParams audioParams_{};
     bool rtPlaying_ = false;
     bool rtPaused_ = false;
     uint32_t testToneRemaining_ = 0;
     double testTonePhase_ = 0.0;
+
+    void triggerPolyNote(const SynthParams& params);
+
+    // 16-Step Sequencer state (lock-free atomic grid + audio-thread step timer)
+    std::array<std::array<std::atomic<uint8_t>, 16>, 4> seqGrid_{};
+    std::array<std::atomic<int>, 16> seqBassNotes_{};
+    std::atomic<bool> seqPlaying_{false};
+    std::atomic<float> seqBpm_{120.0f};
+    std::atomic<int> seqCurrentStep_{0};
+    double seqStepAccum_ = 0.0;
+    int seqStepIdx_ = 0;
+
+    // 10-Track Polymorph Song Sequencer state
+    struct SongTrackAtomic {
+        std::atomic<int> engineMode{0};     // 0=Chiptune, 1=AdLibOPL2, 2=RobotVoice
+        std::atomic<int> instrumentIdx{0};  // Wave / AdLib patch / Robot mode
+        std::atomic<int> volumePct{85};
+        std::atomic<bool> muted{false};
+        std::array<std::atomic<int>, kSongMaxSteps> notes{};
+    };
+    std::array<SongTrackAtomic, kSongTracks> songTracks_{};
+    std::array<int, kSongTracks> songLastOplNotes_{};
+    std::atomic<bool> songSeqPlaying_{false};
+    std::atomic<float> songSeqBpm_{120.0f};
+    std::atomic<int> songSeqLength_{16};
+    std::atomic<int> songSeqCurrentStep_{0};
+    double songSeqAccum_ = 0.0;
+    int songSeqIdx_ = 0;
+
+    // Live Mic Vocoder
+    SpscQueue<float, 16384> micRing_;
+    RobotVoiceSynth micRobot_;
+    FilterStage micFilter_;
+    EffectsChain micEffects_;
+    std::atomic<bool> micEnabled_{false};
 
     // MIDI playback & teaching state (audio thread)
     AdLibSynth midiOpl_;
@@ -306,6 +389,14 @@ private:
     std::atomic<int> learnMisses_{0};
     std::atomic<int> learnStreak_{0};
     std::atomic<int> learnLastTimingMs_{0};
+
+    // Preallocated 10-second stereo recording buffer
+    std::vector<float> recBuffer_;
+    size_t recTargetFrames_ = 0;
+    size_t recWriteFrames_ = 0;
+    std::atomic<bool> recActive_{false};
+    std::atomic<bool> recFinished_{false};
+    std::atomic<double> recRemainingSec_{0.0};
     std::atomic<float> peakL_{0.0f};
     std::atomic<float> peakR_{0.0f};
     std::atomic<float> rmsL_{0.0f};

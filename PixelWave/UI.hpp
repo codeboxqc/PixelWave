@@ -34,6 +34,9 @@ private:
     void drawRightPanel();
     void drawBottomPanel(float width);
     void drawPianoPanel(float width);
+    void drawSequencerWindow();
+    void drawSongStudioWindow();
+    void rebuildMidiNoteBars(const struct MidiSong& song);
     void playPianoNote(int midiNote);
 
     void drawExportModal();
@@ -62,11 +65,19 @@ private:
     int selectedCategoryIdx_ = 0;
     bool favoritesOnly_ = false;
     bool showPiano_ = true;
+    bool showFallingNotes_ = true;
+    bool showSequencer_ = false;
+    bool showSongStudio_ = false;
+    bool songStepRec_ = false;
+    int selectedSongTrack_ = 0;
+    int songStepCursor_ = 0;
     bool autoScrollPiano_ = true;
+    struct PianoNoteBar { double startSec; double endSec; int midiNote; bool isBass; };
+    std::vector<PianoNoteBar> midiNoteBars_;
     int pianoBaseOctave_ = 3; // C3..C6 (3 octaves + top C)
     int lastPianoMidi_ = 69;  // A4
     int lastMousePianoMidi_ = -1;
-    std::array<bool, 19> prevPianoKeyDown_{};
+    std::array<bool, 37> prevPianoKeyDown_{};
     int prevPianoKeyBaseMidi_ = 48;
     std::string loadedMidiTitle_ = "None";
     int midiModeUi_ = 0;      // 0 = AutoPlay, 1 = LearnWait

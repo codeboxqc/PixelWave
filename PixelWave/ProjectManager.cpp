@@ -59,6 +59,8 @@ static json paramsToJson(const SynthParams& params) {
     j["robot_formant_shift"] = params.robotFormantShift;
     j["robot_buzz"] = params.robotBuzz;
     j["robot_ring_mod"] = params.robotRingMod;
+    j["arp_mode"] = params.arpMode;
+    j["arp_rate_hz"] = params.arpRateHz;
     j["primary_waveform"] = static_cast<int>(params.primaryWaveform);
     j["secondary_waveform"] = static_cast<int>(params.secondaryWaveform);
     j["osc_hard_sync"] = params.oscHardSync;
@@ -111,6 +113,12 @@ static bool paramsFromJson(const json& j, SynthParams& out, std::string* errOut)
     }
     if (j.contains("robot_ring_mod") && j["robot_ring_mod"].is_number()) {
         loaded.robotRingMod = j["robot_ring_mod"].get<float>();
+    }
+    if (j.contains("arp_mode") && j["arp_mode"].is_number_integer()) {
+        loaded.arpMode = j["arp_mode"].get<int>();
+    }
+    if (j.contains("arp_rate_hz") && j["arp_rate_hz"].is_number()) {
+        loaded.arpRateHz = j["arp_rate_hz"].get<float>();
     }
 
     if (j.contains("primary_waveform")) {
