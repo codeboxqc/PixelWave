@@ -1,6 +1,8 @@
 #pragma once
 
 #include "SynthParams.hpp"
+#include "ExtraSynths.hpp"
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,14 @@ public:
     static bool saveProject(const ProjectData& project, const std::string& filePath, std::string* errOut = nullptr);
     static bool loadProject(const std::string& filePath, ProjectData& outProject, std::string* errOut = nullptr);
     static bool validateProjectJson(const std::string& jsonText, std::string* errOut = nullptr);
+
+    // Custom Instrument, WAV export, and REC folders next to the executable
+    static std::string getExeInstrumentDir();
+    static std::string getExeWavDir();
+    static std::string getExeRecDir();
+    static bool saveCustomInstrument(const std::string& name, const SynthParams& params, std::string* errOut = nullptr, std::shared_ptr<const SamplerBuffer> sampleBuf = nullptr);
+    static bool saveCustomInstrumentToPath(const std::string& filePath, const std::string& displayName, const SynthParams& params, std::string* errOut = nullptr, std::shared_ptr<const SamplerBuffer> sampleBuf = nullptr);
+    static std::vector<Preset> loadCustomInstrumentsFromDir();
 };
 
 } // namespace pw

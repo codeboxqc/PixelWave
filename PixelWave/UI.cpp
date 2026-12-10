@@ -3,6 +3,7 @@
 #include "ExtraSynths.hpp"
 #include "MidiPlayer.hpp"
 #include "RobotVoiceSynth.hpp"
+#include "SoundLabEngine.hpp"
 
 #include "imgui.h"
 
@@ -90,7 +91,9 @@ void StudioUI::applyStudioTheme() {
 }
 
 void StudioUI::initialize() {
-    project_.exportSettings.outputDir = settings_.lastExportDir;
+    project_.exportSettings.outputDir = (settings_.lastExportDir.empty() || settings_.lastExportDir == ".")
+        ? ProjectManager::getExeWavDir()
+        : settings_.lastExportDir;
     copyStr(exportDirBuf_, sizeof(exportDirBuf_), project_.exportSettings.outputDir);
     copyStr(exportNameBuf_, sizeof(exportNameBuf_), project_.exportSettings.filename);
     copyStr(projectNameBuf_, sizeof(projectNameBuf_), project_.name);
@@ -130,6 +133,10 @@ void StudioUI::initialize() {
             mpcPads_[static_cast<size_t>(i)].b);
     }
     prAutoCutoff_.fill(8000.0f);
+    instHarmonics_.fill(0.0f);
+    instHarmonics_[0] = 0.85f;
+    instHarmonics_[2] = 0.35f;
+    instHarmonics_[4] = 0.15f;
     audio_.setMasterRack(masterRack_);
 
     if (!audio_.isDeviceReady() && !audio_.lastError().empty()) {
@@ -261,29 +268,19 @@ void StudioUI::handleKeyboardShortcuts() {
 void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     handleKeyboardShortcuts();
 
-    // Poll finished 10-second live recording -> save auto-incremented WAV to <exe_dir>/wax/
+    // Poll finished 10-second live recording -> save auto-incremented WAV to <exe_dir>/rec/
     if (audio_.hasFinishedRecording()) {
         std::vector<float> recBuf = audio_.takeRecordedBuffer();
         if (!recBuf.empty()) {
-            std::filesystem::path waxDir;
-#ifdef _WIN32
-            char exePath[MAX_PATH] = "";
-            if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-                waxDir = std::filesystem::path(exePath).parent_path() / "wax";
-            } else {
-                waxDir = std::filesystem::current_path() / "wax";
-            }
-#else
-            waxDir = std::filesystem::current_path() / "wax";
-#endif
+            const std::filesystem::path recDir(ProjectManager::getExeRecDir());
             std::error_code ec;
-            std::filesystem::create_directories(waxDir, ec);
+            std::filesystem::create_directories(recDir, ec);
 
             std::filesystem::path outPath;
             for (int idx = 1; idx <= 9999; ++idx) {
                 char fname[32];
                 std::snprintf(fname, sizeof(fname), "rec_%04d.wav", idx);
-                auto cand = waxDir / fname;
+                auto cand = recDir / fname;
                 if (!std::filesystem::exists(cand, ec)) {
                     outPath = cand;
                     break;
@@ -322,6 +319,21 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
         regeneratePreviewBuffer();
     }
 
+    // Poll Hardware MIDI Keyboard Input (routes to active synth/SoundLab + Learn Mode)
+    {
+        MidiHwEvent ev{};
+        while (midiHw_.pollEvent(ev)) {
+            if (ev.note < 128) hwMidiNoteDown_[ev.note] = ev.isNoteOn;
+            audio_.setLearnKeyState(ev.note, ev.isNoteOn);
+            const bool learnWait = audio_.isMidiPlaying() && (audio_.midiMode() == MidiPlayMode::LearnWait);
+            if (ev.isNoteOn && !learnWait) {
+                playPianoNote(ev.note);
+            } else if (!ev.isNoteOn) {
+                midiHw_.sendNoteOff(ev.channel, ev.note);
+            }
+        }
+    }
+
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)));
     constexpr ImGuiWindowFlags kRootFlags =
@@ -332,7 +344,7 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
 
     const float totalW = ImGui::GetContentRegionAvail().x;
     const float totalH = ImGui::GetContentRegionAvail().y;
-    const float topH = 42.0f;
+    const float topH = 72.0f;
     const bool showRoll = showPiano_ && showFallingNotes_ && audio_.isMidiPlaying() && !midiNoteBars_.empty();
     const float pianoH = showPiano_ ? (showRoll ? 260.0f : 172.0f) : 0.0f;
     const float bottomH = 82.0f;
@@ -383,10 +395,15 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     drawSequencerWindow();
     drawSongStudioWindow();
     drawTrackerWindow();
+    drawTrackerInstrumentsWindow();
     drawMpcPadsWindow();
     drawMasterRackWindow();
     drawPianoRollWindow();
     drawSfxPackGenWindow();
+    drawInstrumentCreatorWindow();
+    drawSoundLabWindow();
+    drawProLabWindow();
+    drawCrtVisualizerWindow();
 
     ImGui::End();
 }
@@ -451,7 +468,7 @@ void StudioUI::drawTopToolbar(float /*width*/) {
     if (ImGui::Button("Restart")) audio_.restart();
     ImGui::SameLine();
 
-    // Flashing Red 10s Record Button -> saves to <exe_dir>/wax/rec_XXXX.wav
+    // Flashing Red 10s Record Button -> saves to <exe_dir>/rec/rec_XXXX.wav
     {
         const bool isRec = audio_.isRecording();
         ImVec4 recColor(0.80f, 0.12f, 0.15f, 1.0f);
@@ -468,12 +485,12 @@ void StudioUI::drawTopToolbar(float /*width*/) {
                 audio_.stopRecording();
             } else {
                 audio_.startRecording(10.0);
-                setStatus("Recording 10s live audio to wax/...");
+                setStatus("Recording 10s live audio to rec/...");
             }
         }
         ImGui::PopStyleColor(2);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Record up to 10 seconds of live audio and auto-save incremented WAV into the 'wax' folder next to the exe.");
+            ImGui::SetTooltip("Record up to 10 seconds of live audio and auto-save incremented WAV into the 'rec' folder next to the exe.");
         }
     }
     ImGui::SameLine();
@@ -505,6 +522,9 @@ void StudioUI::drawTopToolbar(float /*width*/) {
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Show/hide interactive Piano Keyboard & 3-row PC keyboard synth.");
     }
+
+    // Row 2: Super Studio & Custom Instrument Modules
+    ImGui::TextColored(ImVec4(0.75f, 0.82f, 0.95f, 1.0f), "STUDIO:");
     ImGui::SameLine();
     const bool micOn = audio_.isMicVocoderEnabled();
     if (micOn) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.20f, 0.85f, 1.0f));
@@ -564,6 +584,139 @@ void StudioUI::drawTopToolbar(float /*width*/) {
     ImGui::PushStyleColor(ImGuiCol_Button, showSfxPackGen_ ? ImVec4(0.96f, 0.38f, 0.16f, 1.0f) : ImVec4(0.68f, 0.25f, 0.10f, 1.0f));
     if (ImGui::Button("SFX Pack")) showSfxPackGen_ = !showSfxPackGen_;
     ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, showInstCreator_ ? ImVec4(0.66f, 0.22f, 0.96f, 1.0f) : ImVec4(0.45f, 0.14f, 0.68f, 1.0f));
+    if (ImGui::Button("Custom Inst Maker")) showInstCreator_ = !showInstCreator_;
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(165.0f);
+    if (ImGui::BeginCombo("##UserInstMenu", "User Instruments")) {
+        int uCnt = 0;
+        for (const auto& p : presets_.presets()) {
+            if (p.category != "Custom Instruments") continue;
+            ++uCnt;
+            const bool sel = (project_.activePresetName == p.name);
+            if (ImGui::Selectable(p.name.c_str(), sel)) {
+                beforeSnapshotStereo_ = previewStereo_;
+                project_.params = p.params;
+                project_.activePresetName = p.name;
+                activePresetId_ = p.id;
+                if (!p.customSamplePath.empty()) {
+                    auto sb = std::make_shared<SamplerBuffer>();
+                    if (loadWavForSampler(p.customSamplePath, *sb, nullptr)) {
+                        sb->rootMidi = p.params.samplerRootMidi;
+                        sb->nativeBits = static_cast<int>(p.params.samplerBits);
+                        sb->loopEnabled = p.customSampleLoop;
+                        const double scale = static_cast<double>(sb->sampleRate) / static_cast<double>(std::max(8000, p.customSampleOrigRate));
+                        sb->loopStart = static_cast<uint32_t>(std::llround(static_cast<double>(p.customSampleLoopStart) * scale));
+                        sb->loopEnd = std::min<uint32_t>(static_cast<uint32_t>(sb->monoSamples.size()), static_cast<uint32_t>(std::llround(static_cast<double>(p.customSampleLoopEnd) * scale)));
+                        setGlobalSamplerBuffer(sb);
+                    }
+                }
+                if (project_.params.synthMode == SynthEngineMode::LoFiSampler) {
+                    lastPianoMidi_ = project_.params.samplerRootMidi;
+                }
+                slSyncToPiano_ = false;
+                markWaveformDirty(true);
+                audio_.updateParams(project_.params);
+                if (audio_.isMidiPlaying()) audio_.midiSetUseSelectedInstrument(true);
+                setStatus("Loaded User Instrument: " + p.name);
+            }
+        }
+        if (uCnt == 0) {
+            ImGui::TextDisabled("No saved instruments yet.\nUse Custom Inst Maker to save!");
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, showSoundLab_ ? ImVec4(1.0f, 0.16f, 0.56f, 1.0f) : ImVec4(0.78f, 0.10f, 0.44f, 1.0f));
+    if (ImGui::Button("SOUND LAB")) {
+        showSoundLab_ = !showSoundLab_;
+        if (showSoundLab_ && !slInitDone_) {
+            slPresets_ = loadAllSoundLabPresets();
+            if (!loadSoundLabAutosave(slPatch_)) slPatch_.initDefaultPatch();
+            slPatchB_ = slPatch_;
+            slUndo_.reset(slPatch_);
+            std::snprintf(slNameBuf_, sizeof(slNameBuf_), "%s", slPatch_.name.c_str());
+            slInitDone_ = true;
+            slPreviewDirty_ = true;
+            audio_.setSoundLabPatch(slPatch_);
+        }
+    }
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if (ImGui::BeginCombo("##SoundLabFast", "Sound Lab Menu", ImGuiComboFlags_NoPreview)) {
+        if (!slInitDone_) {
+            slPresets_ = loadAllSoundLabPresets();
+            if (!loadSoundLabAutosave(slPatch_)) slPatch_.initDefaultPatch();
+            slPatchB_ = slPatch_;
+            slUndo_.reset(slPatch_);
+            slInitDone_ = true;
+        }
+        auto fastGen = [&](const char* prompt, int cat) {
+            slSeed_ = nextSoundLabEntropySeed();
+            SoundLabPatch gp = generateSoundLabPatch(prompt, cat, slSeed_, slPatch_.durationSec);
+            slApplyAndAudition(gp, true);
+            showSoundLab_ = true;
+        };
+        if (ImGui::MenuItem("Open Sound Lab Window")) showSoundLab_ = true;
+        ImGui::Separator();
+        if (ImGui::MenuItem("Generate New Sound")) fastGen(slPromptBuf_, slGenCat_);
+        if (ImGui::MenuItem("Generate New Bass")) fastGen("disco bass", 0);
+        if (ImGui::MenuItem("Generate New Guitar")) fastGen("futuristic electric guitar", 3);
+        if (ImGui::MenuItem("Generate New Drum")) fastGen("disco punch drum", 4);
+        if (ImGui::MenuItem("Generate New Synth")) fastGen("1980s neon synth", 5);
+        if (ImGui::MenuItem("Random Experimental Sound")) fastGen("random unexpected modular glitch", 7);
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Load Preset")) {
+            if (slPresets_.empty()) ImGui::TextDisabled("No saved presets yet");
+            for (const auto& pr : slPresets_) {
+                if (ImGui::MenuItem(pr.name.c_str())) {
+                    slApplyAndAudition(pr, true);
+                    showSoundLab_ = true;
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Recent Sounds")) {
+            if (slRecent_.empty()) ImGui::TextDisabled("None yet");
+            for (const auto& rc : slRecent_) {
+                if (ImGui::MenuItem(rc.name.c_str())) {
+                    slApplyAndAudition(rc, true);
+                    showSoundLab_ = true;
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Favorites")) {
+            int fc = 0;
+            for (const auto& pr : slPresets_) {
+                if (!pr.favorite) continue;
+                ++fc;
+                if (ImGui::MenuItem(pr.name.c_str())) {
+                    slApplyAndAudition(pr, true);
+                    showSoundLab_ = true;
+                }
+            }
+            if (fc == 0) ImGui::TextDisabled("No favorites yet");
+            ImGui::EndMenu();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, showProLab_ ? ImVec4(0.98f, 0.68f, 0.08f, 1.0f) : ImVec4(0.72f, 0.46f, 0.06f, 1.0f));
+    if (ImGui::Button("PRO LAB")) {
+        showProLab_ = !showProLab_;
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open PRO LAB: Pixel-to-Wave, Sound DNA Breeder, Audio->8-Bit Demake, Full Song Composer, Game of Life + Euclidean, Era Remixer & Game-Dev/Chip Exporters (.H/.PY/.CS/.GD/.DRO/.VGM)");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, showCrtVisualizer_ ? ImVec4(0.05f, 0.85f, 0.92f, 1.0f) : ImVec4(0.06f, 0.48f, 0.58f, 1.0f));
+    if (ImGui::Button("CRT 3D Viz")) {
+        showCrtVisualizer_ = !showCrtVisualizer_;
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open Live Retro CRT / 3D Spectral Waterfall, Lissajous Laser & 16-Ch Neon Visualizer");
 }
 
 void StudioUI::drawLeftPanel() {
@@ -579,6 +732,7 @@ void StudioUI::drawLeftPanel() {
             if (ImGui::Selectable(synthEngineModeName(sm), i == modeIdx)) {
                 beforeSnapshotStereo_ = previewStereo_;
                 project_.params.synthMode = sm;
+                slSyncToPiano_ = false;
                 markWaveformDirty(true);
                 if (audio_.isMidiPlaying()) audio_.midiSetUseSelectedInstrument(true);
             }
@@ -1588,7 +1742,14 @@ void StudioUI::playPianoNote(int midiNote) {
         project_.params.set(ParamId::PitchEnd, freqHz);
     }
     audio_.updateParams(project_.params);
-    audio_.triggerLivePianoNote(midiNote);
+    midiHw_.sendNoteOn(0, static_cast<uint8_t>(midiNote), 100);
+    if (slSyncToPiano_) {
+        audio_.soundLabPlay(midiNote);
+    } else if ((showTracker_ || showTrackerInstruments_) && trackerUseInstOnKeys_) {
+        auditionTrackerInstrument(trackerInstCursor_, midiNote);
+    } else {
+        audio_.triggerLivePianoNote(midiNote);
+    }
     if (showSongStudio_) {
         audio_.setSongStepNote(selectedSongTrack_, songStepCursor_, midiNote);
         if (songStepRec_) {
@@ -1680,6 +1841,47 @@ void StudioUI::drawPianoPanel(float /*width*/) {
     formatNote(lastPianoMidi_, noteBuf, sizeof(noteBuf));
     const float lastFreq = 440.0f * std::pow(2.0f, static_cast<float>(lastPianoMidi_ - 69) / 12.0f);
     ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.28f, 1.0f), "%s (%.1f Hz)", noteBuf, lastFreq);
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    {
+        const auto& ins = midiHw_.inputDeviceNames();
+        const char* inPreview = (midiHw_.activeInputIndex() >= 0 && midiHw_.activeInputIndex() < static_cast<int>(ins.size()))
+            ? ins[static_cast<size_t>(midiHw_.activeInputIndex())].c_str() : "None";
+        ImGui::SetNextItemWidth(135.0f);
+        if (ImGui::BeginCombo("MIDI In##HwIn", inPreview)) {
+            if (ImGui::Selectable("None", midiHw_.activeInputIndex() < 0)) midiHw_.closeInput();
+            for (int i = 0; i < static_cast<int>(ins.size()); ++i) {
+                if (ImGui::Selectable(ins[static_cast<size_t>(i)].c_str(), i == midiHw_.activeInputIndex())) {
+                    midiHw_.openInput(i);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        const auto& outs = midiHw_.outputDeviceNames();
+        const char* outPreview = (midiHw_.activeOutputIndex() >= 0 && midiHw_.activeOutputIndex() < static_cast<int>(outs.size()))
+            ? outs[static_cast<size_t>(outs.size() > 0 ? midiHw_.activeOutputIndex() : 0)].c_str() : "None";
+        if (midiHw_.activeOutputIndex() < 0 || midiHw_.activeOutputIndex() >= static_cast<int>(outs.size())) outPreview = "None";
+        ImGui::SetNextItemWidth(135.0f);
+        if (ImGui::BeginCombo("MIDI Out##HwOut", outPreview)) {
+            if (ImGui::Selectable("None", midiHw_.activeOutputIndex() < 0)) midiHw_.closeOutput();
+            for (int i = 0; i < static_cast<int>(outs.size()); ++i) {
+                if (ImGui::Selectable(outs[static_cast<size_t>(i)].c_str(), i == midiHw_.activeOutputIndex())) {
+                    midiHw_.openOutput(i);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Scan MIDI")) {
+            midiHw_.refreshDevices();
+        }
+        if (slSyncToPiano_) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.65f, 1.0f), "[SoundLab->Piano]");
+        }
+    }
 
     // Header row 2: MIDI Player + Mode 1 (Auto Play) / Mode 2 (Learn / Wait Key)
     if (ImGui::Button("Load .MID")) {
@@ -2048,7 +2250,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
 
     // Draw white keys
     for (const auto& wk : whites) {
-        const bool userActive = (wk.midi == mouseHeldMidi) || isKeyHeldOnPc(wk.offset);
+        const bool userActive = (wk.midi == mouseHeldMidi) || isKeyHeldOnPc(wk.offset) || (wk.midi >= 0 && wk.midi < 128 && hwMidiNoteDown_[static_cast<size_t>(wk.midi)]);
         const bool midiMelody = hasNote(aLo, aHi, wk.midi);
         const bool midiBass = hasNote(bLo, bHi, wk.midi);
         const bool midiTarget = hasNote(tLo, tHi, wk.midi);
@@ -2313,6 +2515,25 @@ void StudioUI::drawSongStudioWindow() {
             for (int st = 0; st < AudioEngine::kSongMaxSteps; ++st) {
                 audio_.setSongStepNote(selectedSongTrack_, st, -1);
             }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Use Last Sound -> Trk")) {
+            int eng = 0, instIdx = 0;
+            switch (project_.params.synthMode) {
+                case SynthEngineMode::Chiptune: eng = 0; instIdx = static_cast<int>(project_.params.primaryWaveform); break;
+                case SynthEngineMode::AdLibOPL2: eng = 1; instIdx = project_.params.oplPatchIndex; break;
+                case SynthEngineMode::RobotVoice: eng = 2; instIdx = project_.params.robotPresetType; break;
+                case SynthEngineMode::SamTTS: eng = 3; break;
+                case SynthEngineMode::GenesisYM2612: eng = 4; instIdx = project_.params.ymPatchIndex; break;
+                case SynthEngineMode::C64SID: eng = 5; instIdx = project_.params.sidWaveform; break;
+                case SynthEngineMode::KarplusString: eng = 6; break;
+                case SynthEngineMode::WavetableMorph: eng = 7; instIdx = project_.params.wtBankIndex; break;
+                case SynthEngineMode::LoFiSampler: eng = 8; break;
+                default: break;
+            }
+            audio_.setSongTrackConfig(selectedSongTrack_, eng, instIdx, 95, false);
+            audio_.setSongTrackSample(selectedSongTrack_, (eng == 8) ? getGlobalSamplerBuffer() : nullptr);
+            setStatus("Assigned last sound (" + project_.activePresetName + ") to Track T" + std::to_string(selectedSongTrack_ + 1));
         }
         ImGui::SameLine();
         if (ImGui::Button("Save Song")) {
@@ -2594,10 +2815,8 @@ void StudioUI::drawTrackerWindow() {
     ImGui::SameLine();
     ImGui::Checkbox("Rec Keys##TrkRec", &trackerRecMode_);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("When ON, clicking the 37-key Piano or pressing PC keyboard keys writes notes into the cursor row and advances by Step.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
 
+    // Row 2: File, Export & MIDI <-> Tracker
     if (ImGui::Button("New##TrkNew")) {
         audio_.trackerStop();
         trackerSong_.initDefaultSong();
@@ -2681,14 +2900,18 @@ void StudioUI::drawTrackerWindow() {
     ImGui::SameLine();
     if (ImGui::Button("Export .WAV")) {
 #ifdef _WIN32
+        const std::string wavDir = ProjectManager::getExeWavDir();
+        std::error_code ec;
+        std::filesystem::create_directories(wavDir, ec);
         char filePath[MAX_PATH] = "pixelwave_tracker.wav";
         OPENFILENAMEA ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.lpstrFilter = "WAV Audio (*.wav)\0*.wav\0";
+        ofn.lpstrInitialDir = wavDir.c_str();
         ofn.lpstrFile = filePath;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrDefExt = "wav";
-        ofn.Flags = OFN_OVERWRITEPROMPT;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
         if (GetSaveFileNameA(&ofn)) {
             std::vector<float> buf;
             AudioEngine::renderTrackerSongOffline(trackerSong_, buf, 48000);
@@ -2752,17 +2975,55 @@ void StudioUI::drawTrackerWindow() {
     if (ImGui::Button("Tracker -> MIDI Song")) {
         MidiSong convMidi;
         if (convertTrackerToMidi(trackerSong_, convMidi)) {
+            audio_.trackerStop();
             loadedMidiSong_ = convMidi;
             loadedMidiTitle_ = convMidi.title;
             rebuildMidiNoteBars(convMidi);
             audio_.loadMidiSong(convMidi);
+            audio_.midiPlay();
             setStatus("Sent Tracker song to MIDI Player & Falling Notes: " + convMidi.title);
         } else {
             setStatus("Tracker song has no notes to convert to MIDI.", true);
         }
     }
     ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send this Tracker song into the MIDI Player & Piano Falling Notes / Learn Mode.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send this Tracker song into the MIDI Player & Piano Falling Notes / Learn Mode and play it.");
+    ImGui::SameLine();
+    if (ImGui::Button("Export .MID")) {
+#ifdef _WIN32
+        char filePath[MAX_PATH] = "pixelwave_tracker.mid";
+        OPENFILENAMEA ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = "MIDI File (*.mid)\0*.mid\0";
+        ofn.lpstrFile = filePath;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = "mid";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+        if (GetSaveFileNameA(&ofn)) {
+            std::string err;
+            if (exportTrackerMid(filePath, trackerSong_, err)) {
+                setStatus(std::string("Exported .MID file: ") + filePath);
+            } else {
+                setStatus("Export .MID failed: " + err, true);
+            }
+        }
+#endif
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export this Tracker song as a Standard MIDI file (.mid).");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, showTrackerInstruments_ ? ImVec4(0.18f, 0.78f, 0.45f, 1.0f) : ImVec4(0.12f, 0.56f, 0.34f, 1.0f));
+    if (ImGui::Button("All Instruments (Test / Save)")) {
+        showTrackerInstruments_ = !showTrackerInstruments_;
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show all tracker instruments, audition test notes, send to Piano/10-Track, or save independently (.pwinst / .wav).");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.28f, 0.80f, 1.0f));
+    if (ImGui::Button("-> 10-Track")) {
+        sendTrackerInstsToSongStudio();
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Load up to 10 active tracker instruments into the 10-Track Polymorph Song Studio.");
 
     ImGui::Separator();
 
@@ -2949,9 +3210,35 @@ void StudioUI::drawTrackerWindow() {
         else if (curInst.engine == SynthEngineMode::WavetableMorph) curInst.subPatch = project_.params.wtBankIndex;
         else if (curInst.engine == SynthEngineMode::C64SID) curInst.waveform = project_.params.sidWaveform;
         else if (curInst.engine == SynthEngineMode::SamTTS) curInst.samText = project_.params.samText.data();
-        else if (curInst.engine == SynthEngineMode::LoFiSampler) curInst.sampleBuf = getGlobalSamplerBuffer();
+        else if (curInst.engine == SynthEngineMode::LoFiSampler) {
+            curInst.sampleBuf = getGlobalSamplerBuffer();
+            curInst.sampleRootMidi = project_.params.samplerRootMidi;
+            curInst.sampleBits = static_cast<int>(std::lround(project_.params.samplerBits));
+            curInst.fineTuneSemis = 0.0f;
+            curInst.defaultVolume = 1.0f;
+            curInst.attackSec = 0.001f;
+            curInst.decaySec = 0.01f;
+            curInst.sustainLvl = 1.0f;
+            curInst.releaseSec = 0.025f;
+        }
         curInst.name = project_.activePresetName;
         audio_.setTrackerSong(trackerSong_);
+    }
+
+    if (ImGui::Button("Test Note (C-4)##TrkSlotTest", ImVec2(sideW * 0.46f, 0.0f))) {
+        auditionTrackerInstrument(trackerInstCursor_, trackerTestMidi_);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save Inst##TrkSlotSave", ImVec2(-1.0f, 0.0f))) {
+        const SynthParams sp = buildTrackerInstSynthParams(curInst, 60, curInst.defaultVolume);
+        std::string err;
+        const std::string saveName = curInst.name.empty() ? ("Tracker_Inst_" + std::to_string(trackerInstCursor_)) : curInst.name;
+        if (ProjectManager::saveCustomInstrument(saveName, sp, &err, curInst.sampleBuf)) {
+            presets_.reloadCustomInstruments();
+            setStatus("Saved Tracker Instrument: " + saveName);
+        } else {
+            setStatus("Save instrument failed: " + err, true);
+        }
     }
 
     ImGui::Separator();
@@ -3145,15 +3432,51 @@ void StudioUI::drawMpcPadsWindow() {
     ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.55f, 0.34f, 0.06f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.85f, 0.52f, 0.10f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.95f, 0.65f, 0.15f, 0.85f));
-    ImGui::SetNextWindowSize(ImVec2(520.0f, 470.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(530.0f, 510.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("MPC Live Performance Pad Deck (16 Pads)", &showMpcPads_)) {
         ImGui::End();
         ImGui::PopStyleColor(4);
         return;
     }
 
+    auto assignCurrentToPad = [&](int idx) {
+        auto& pad = mpcPads_[static_cast<size_t>(idx)];
+        pad.customParams = project_.params;
+        pad.customSample = (project_.params.synthMode == SynthEngineMode::LoFiSampler) ? getGlobalSamplerBuffer() : nullptr;
+        pad.hasCustomParams = true;
+        pad.engine = static_cast<int>(project_.params.synthMode);
+        // For LoFiSampler (SoundLab / WAV / Tracker), lock pad root MIDI so it plays at exact 1:1 original speed & tone!
+        pad.midi = (project_.params.synthMode == SynthEngineMode::LoFiSampler)
+            ? project_.params.samplerRootMidi
+            : lastPianoMidi_;
+        if (project_.params.synthMode == SynthEngineMode::SamTTS && project_.params.samText[0] != '\0') {
+            std::snprintf(pad.label, sizeof(pad.label), "%s", project_.params.samText.data());
+        } else if (!project_.activePresetName.empty()) {
+            std::snprintf(pad.label, sizeof(pad.label), "%s", project_.activePresetName.c_str());
+        } else {
+            std::snprintf(pad.label, sizeof(pad.label), "%s", synthEngineModeName(project_.params.synthMode));
+        }
+        setStatus("Assigned current FX (" + std::string(pad.label) + ") to Pad #" + std::to_string(idx + 1));
+    };
+
     auto triggerPad = [&](int idx) {
         const auto& pad = mpcPads_[static_cast<size_t>(idx)];
+        if (pad.hasCustomParams) {
+            SynthParams sp = pad.customParams;
+            const float hz = 440.0f * std::pow(2.0f, static_cast<float>(pad.midi - 69) / 12.0f);
+            const float prevF = std::max(20.0f, sp.get(ParamId::Frequency));
+            const float ratio = hz / prevF;
+            sp.set(ParamId::Frequency, hz);
+            if (std::abs(sp.get(ParamId::PitchSweep)) >= 1.0f) {
+                sp.set(ParamId::PitchStart, std::clamp(sp.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+                sp.set(ParamId::PitchEnd, std::clamp(sp.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+            } else {
+                sp.set(ParamId::PitchStart, hz);
+                sp.set(ParamId::PitchEnd, hz);
+            }
+            audio_.triggerCustomPolyNote(sp, pad.customSample);
+            return;
+        }
         SynthParams sp = project_.params;
         sp.synthMode = static_cast<SynthEngineMode>(std::clamp(pad.engine, 0, static_cast<int>(SynthEngineMode::Count) - 1));
         sp.oplPatchIndex = std::clamp(pad.subPatch, 0, kAdLibPatchCount - 1);
@@ -3165,8 +3488,16 @@ void StudioUI::drawMpcPadsWindow() {
         sp.set(ParamId::PitchStart, hz);
         sp.set(ParamId::PitchEnd, hz);
         sp.set(ParamId::SoundDuration, 0.55f);
-        audio_.triggerCustomPolyNote(sp);
+        audio_.triggerCustomPolyNote(sp, nullptr);
     };
+
+    ImGui::PushStyleColor(ImGuiCol_Button, mpcLeftClickAssign_ ? ImVec4(0.88f, 0.24f, 0.22f, 1.0f) : ImVec4(0.20f, 0.62f, 0.36f, 1.0f));
+    if (ImGui::Button(mpcLeftClickAssign_ ? "Left-Click: SET PAD (Current FX)" : "Left-Click: PLAY Pad")) {
+        mpcLeftClickAssign_ = !mpcLeftClickAssign_;
+    }
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    ImGui::TextDisabled("Shift+Left or Right-Click also sets pad");
 
     for (int i = 0; i < 16; ++i) {
         if (i % 4 != 0) ImGui::SameLine();
@@ -3174,31 +3505,43 @@ void StudioUI::drawMpcPadsWindow() {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(pad.r * 0.72f, pad.g * 0.72f, pad.b * 0.72f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(pad.r, pad.g, pad.b, 1.0f));
         char pLbl[64];
-        std::snprintf(pLbl, sizeof(pLbl), "%s\n[%s]##mp%d", pad.label, synthEngineModeName(static_cast<SynthEngineMode>(pad.engine)), i);
-        if (ImGui::Button(pLbl, ImVec2(116.0f, 68.0f))) {
+        std::snprintf(pLbl, sizeof(pLbl), "%s\n[%s%s]##mp%d",
+                      pad.label,
+                      synthEngineModeName(static_cast<SynthEngineMode>(pad.engine)),
+                      pad.hasCustomParams ? "*" : "",
+                      i);
+        if (ImGui::Button(pLbl, ImVec2(118.0f, 68.0f))) {
             selectedMpcPad_ = i;
+            if (mpcLeftClickAssign_ || ImGui::GetIO().KeyShift) {
+                assignCurrentToPad(i);
+            }
             triggerPad(i);
         }
-        if (ImGui::IsItemClicked(1)) selectedMpcPad_ = i;
+        if (ImGui::IsItemClicked(1)) {
+            selectedMpcPad_ = i;
+            assignCurrentToPad(i);
+            triggerPad(i);
+        }
         ImGui::PopStyleColor(2);
     }
 
     ImGui::Separator();
     auto& sp = mpcPads_[static_cast<size_t>(selectedMpcPad_)];
-    ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f), "Edit Pad #%d (Right-click pad to select)", selectedMpcPad_ + 1);
-    ImGui::SetNextItemWidth(160.0f);
+    ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f), "Pad #%d (%s)", selectedMpcPad_ + 1, sp.hasCustomParams ? "Custom FX Captured" : "Default");
+    ImGui::SetNextItemWidth(150.0f);
     ImGui::InputText("Label##PadLbl", sp.label, sizeof(sp.label));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(100.0f);
+    ImGui::SetNextItemWidth(90.0f);
     ImGui::SliderInt("MIDI##PadMidi", &sp.midi, 24, 96);
     ImGui::SameLine();
-    if (ImGui::Button("Assign Current Synth")) {
-        sp.engine = static_cast<int>(project_.params.synthMode);
-        if (project_.params.synthMode == SynthEngineMode::AdLibOPL2) sp.subPatch = project_.params.oplPatchIndex;
-        else if (project_.params.synthMode == SynthEngineMode::GenesisYM2612) sp.subPatch = project_.params.ymPatchIndex;
-        else if (project_.params.synthMode == SynthEngineMode::WavetableMorph) sp.subPatch = project_.params.wtBankIndex;
-        else if (project_.params.synthMode == SynthEngineMode::RobotVoice) sp.subPatch = project_.params.robotPresetType;
-        std::snprintf(sp.label, sizeof(sp.label), "%s", project_.activePresetName.c_str());
+    if (ImGui::Button("Capture Current FX")) {
+        assignCurrentToPad(selectedMpcPad_);
+        triggerPad(selectedMpcPad_);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Custom")) {
+        sp.hasCustomParams = false;
+        sp.customSample.reset();
     }
 
     ImGui::End();
@@ -3277,6 +3620,22 @@ void StudioUI::drawPianoRollWindow() {
     ImGui::SetNextItemWidth(90.0f);
     ImGui::SliderFloat("BPM##PR", &prBpm_, 60.0f, 220.0f, "%.0f");
     ImGui::SameLine();
+    if (ImGui::Button("Use Current / Last FX")) {
+        prCustomParams_ = project_.params;
+        prCustomSample_ = (project_.params.synthMode == SynthEngineMode::LoFiSampler) ? getGlobalSamplerBuffer() : nullptr;
+        prUseCaptured_ = true;
+        prInstName_ = !project_.activePresetName.empty() ? project_.activePresetName : synthEngineModeName(project_.params.synthMode);
+        setStatus("Piano Roll locked to custom FX: " + prInstName_);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(prUseCaptured_ ? "Switch to Live Synth" : "Following Live Synth")) {
+        prUseCaptured_ = !prUseCaptured_;
+        if (!prUseCaptured_) prInstName_ = "Follow Live Synth";
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox("C4=Orig Speed", &prNativeC4_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Maps C4 in Piano Roll to the exact native speed/pitch of SoundLab & Custom Samples.");
+    ImGui::SameLine();
     if (ImGui::Button("Clear##PR")) {
         for (auto& r : prGrid_) r.fill(false);
     }
@@ -3297,26 +3656,51 @@ void StudioUI::drawPianoRollWindow() {
         showTracker_ = true;
         setStatus("Sent Piano Roll notes to Red Tracker Pattern 00!");
     }
+    const SynthParams& activePrParams = prUseCaptured_ ? prCustomParams_ : project_.params;
+    ImGui::TextColored(ImVec4(0.80f, 0.62f, 1.0f, 1.0f), "Instrument: %s [%s]",
+                       prUseCaptured_ ? prInstName_.c_str() : (project_.activePresetName.empty() ? "Live" : project_.activePresetName.c_str()),
+                       synthEngineModeName(activePrParams.synthMode));
+
+    auto triggerPrNote = [&](int midi, float cutoffHz, float durSec) {
+        SynthParams sp = activePrParams;
+        const int effMidi = (sp.synthMode == SynthEngineMode::LoFiSampler && prNativeC4_)
+            ? std::clamp(sp.samplerRootMidi + (midi - 60), 12, 108)
+            : midi;
+        const float hz = 440.0f * std::pow(2.0f, static_cast<float>(effMidi - 69) / 12.0f);
+        const float prevF = std::max(20.0f, sp.get(ParamId::Frequency));
+        const float ratio = hz / prevF;
+        sp.set(ParamId::Frequency, hz);
+        if (std::abs(sp.get(ParamId::PitchSweep)) >= 1.0f) {
+            sp.set(ParamId::PitchStart, std::clamp(sp.get(ParamId::PitchStart) * ratio, 20.0f, 20000.0f));
+            sp.set(ParamId::PitchEnd, std::clamp(sp.get(ParamId::PitchEnd) * ratio, 20.0f, 20000.0f));
+        } else {
+            sp.set(ParamId::PitchStart, hz);
+            sp.set(ParamId::PitchEnd, hz);
+        }
+        if (sp.synthMode != SynthEngineMode::LoFiSampler || cutoffHz < 13500.0f) {
+            sp.set(ParamId::FilterCutoff, cutoffHz);
+        }
+        if (sp.get(ParamId::MasterVolume) < 15.0f) sp.set(ParamId::MasterVolume, 75.0f);
+        if (sp.synthMode == SynthEngineMode::LoFiSampler) {
+            sp.set(ParamId::SoundDuration, std::clamp(sp.get(ParamId::SoundDuration), std::max(0.24f, durSec), 4.0f));
+        } else if (sp.synthMode != SynthEngineMode::SamTTS) {
+            sp.set(ParamId::SoundDuration, std::max(0.24f, durSec));
+        }
+        const auto smp = prUseCaptured_ ? prCustomSample_ : getGlobalSamplerBuffer();
+        audio_.triggerCustomPolyNote(sp, smp);
+    };
 
     if (prPlaying_) {
         prAccum_ += ImGui::GetIO().DeltaTime;
         const double stepSec = 60.0 / (std::max(40.0f, prBpm_) * 4.0);
         if (prAccum_ >= stepSec) {
             prAccum_ -= stepSec;
-            prStep_ = (prStep_ + 1) % 32;
             for (int n = 0; n < 24; ++n) {
                 if (prGrid_[static_cast<size_t>(n)][static_cast<size_t>(prStep_)]) {
-                    SynthParams sp = project_.params;
-                    const int midi = 48 + (23 - n);
-                    const float hz = 440.0f * std::pow(2.0f, static_cast<float>(midi - 69) / 12.0f);
-                    sp.set(ParamId::Frequency, hz);
-                    sp.set(ParamId::PitchStart, hz);
-                    sp.set(ParamId::PitchEnd, hz);
-                    sp.set(ParamId::FilterCutoff, prAutoCutoff_[static_cast<size_t>(prStep_)]);
-                    sp.set(ParamId::SoundDuration, static_cast<float>(stepSec * 1.4));
-                    audio_.triggerCustomPolyNote(sp);
+                    triggerPrNote(48 + (23 - n), prAutoCutoff_[static_cast<size_t>(prStep_)], static_cast<float>(stepSec * 1.6));
                 }
             }
+            prStep_ = (prStep_ + 1) % 32;
         }
     }
 
@@ -3337,6 +3721,9 @@ void StudioUI::drawPianoRollWindow() {
             std::snprintf(bId, sizeof(bId), "##pr_%d_%d", n, s);
             if (ImGui::Button(bId, ImVec2(20.0f, 14.0f))) {
                 prGrid_[static_cast<size_t>(n)][static_cast<size_t>(s)] = !on;
+                if (!on) {
+                    triggerPrNote(midi, prAutoCutoff_[static_cast<size_t>(s)], 0.35f);
+                }
             }
             ImGui::PopStyleColor();
         }
@@ -3372,9 +3759,26 @@ void StudioUI::drawSfxPackGenWindow() {
         return;
     }
 
-    const char* packTypes[6] = {"Coins & Pickups", "Lasers & Zaps", "Explosions & Hits", "Powerups & LevelUp", "Jumps & Bounces", "Karplus Plucks"};
-    ImGui::Combo("Pack Type", &sfxPackType_, packTypes, 6);
-    ImGui::SliderInt("Variations", &sfxPackCount_, 3, 30);
+    const char* packTypes[16] = {
+        "Current / Last Used FX (Variations)",
+        "Coins & Pickups",
+        "Lasers & Zaps",
+        "Explosions & Hits",
+        "Powerups & LevelUp",
+        "Jumps & Bounces",
+        "UI Clicks & Menu Beeps",
+        "Alarms & Sirens",
+        "AdLib FM Arcade Pack",
+        "Sega YM2612 Hits & Bass",
+        "C64 SID Chiptune FX",
+        "SAM Retro Voice Alerts",
+        "Robot / Dalek Voice FX",
+        "Karplus Plucked Strings",
+        "Wavetable Sci-Fi Sweeps",
+        "ALL FX Mega Mix (Every Engine!)"
+    };
+    ImGui::Combo("Pack Type", &sfxPackType_, packTypes, 16);
+    ImGui::SliderInt("Variations", &sfxPackCount_, 3, 50);
     const char* fmts[2] = {"WAV (16-bit)", "MP3 (192 kbps)"};
     ImGui::Combo("Format", &sfxPackFmt_, fmts, 2);
     ImGui::InputText("Output Folder", sfxPackDir_, sizeof(sfxPackDir_));
@@ -3390,42 +3794,98 @@ void StudioUI::drawSfxPackGenWindow() {
         };
         int okCount = 0;
         for (int i = 0; i < sfxPackCount_; ++i) {
+            const int mode = (sfxPackType_ == 15) ? (1 + (i % 14)) : sfxPackType_;
             SynthParams sp;
             sp.resetDefaults();
-            if (sfxPackType_ == 0) { // Coins
+            if (mode == 0) { // Current / Last Used FX Variations (Variation #0 = Exact 1:1 original sound & speed!)
+                sp = project_.params;
+                const float pitchMul = (i == 0) ? 1.0f : (0.84f + rand01() * 0.34f);
+                sp.set(ParamId::Frequency, std::clamp(sp.get(ParamId::Frequency) * pitchMul, 25.0f, 14000.0f));
+                sp.set(ParamId::PitchStart, std::clamp(sp.get(ParamId::PitchStart) * pitchMul, 25.0f, 14000.0f));
+                sp.set(ParamId::PitchEnd, std::clamp(sp.get(ParamId::PitchEnd) * pitchMul, 25.0f, 14000.0f));
+                if (i > 0) {
+                    sp.samSpeed = std::clamp(sp.samSpeed * (0.88f + rand01() * 0.25f), 0.4f, 2.5f);
+                    sp.karplusBright = std::clamp(sp.karplusBright * (0.75f + rand01() * 0.4f), 5.0f, 100.0f);
+                    sp.wtPos = rand01() * 100.0f;
+                }
+            } else if (mode == 1) { // Coins & Pickups
                 sp.synthMode = SynthEngineMode::Chiptune;
                 sp.primaryWaveform = WaveformType::Square;
                 sp.set(ParamId::Frequency, 750.0f + rand01() * 500.0f);
                 sp.set(ParamId::PitchSweep, 400.0f + rand01() * 400.0f);
                 sp.set(ParamId::SoundDuration, 0.22f + rand01() * 0.14f);
-            } else if (sfxPackType_ == 1) { // Lasers
+            } else if (mode == 2) { // Lasers & Zaps
                 sp.synthMode = SynthEngineMode::Chiptune;
                 sp.primaryWaveform = WaveformType::Sawtooth;
                 sp.set(ParamId::Frequency, 1200.0f + rand01() * 900.0f);
                 sp.set(ParamId::PitchSweep, -900.0f - rand01() * 600.0f);
                 sp.set(ParamId::SoundDuration, 0.18f + rand01() * 0.18f);
-            } else if (sfxPackType_ == 2) { // Explosions
+            } else if (mode == 3) { // Explosions & Hits
                 sp.synthMode = SynthEngineMode::Chiptune;
                 sp.set(ParamId::NoiseLevel, 85.0f);
                 sp.set(ParamId::NoiseColor, 2.0f);
                 sp.set(ParamId::Frequency, 85.0f + rand01() * 70.0f);
                 sp.set(ParamId::BitCrusher, 35.0f + rand01() * 35.0f);
                 sp.set(ParamId::SoundDuration, 0.45f + rand01() * 0.45f);
-            } else if (sfxPackType_ == 3) { // Powerups
+            } else if (mode == 4) { // Powerups
                 sp.synthMode = SynthEngineMode::C64SID;
                 sp.arpMode = 1 + (i % 3);
                 sp.set(ParamId::Frequency, 320.0f + rand01() * 240.0f);
                 sp.set(ParamId::SoundDuration, 0.45f + rand01() * 0.25f);
-            } else if (sfxPackType_ == 4) { // Jumps
+            } else if (mode == 5) { // Jumps
                 sp.synthMode = SynthEngineMode::Chiptune;
                 sp.set(ParamId::Frequency, 240.0f + rand01() * 180.0f);
                 sp.set(ParamId::PitchSweep, 360.0f + rand01() * 320.0f);
                 sp.set(ParamId::SoundDuration, 0.20f + rand01() * 0.12f);
-            } else { // Karplus Plucks
+            } else if (mode == 6) { // UI Clicks & Beeps
+                sp.synthMode = SynthEngineMode::Chiptune;
+                sp.primaryWaveform = (i % 2 == 0) ? WaveformType::Square : WaveformType::Triangle;
+                sp.set(ParamId::Frequency, 600.0f + rand01() * 1200.0f);
+                sp.set(ParamId::SoundDuration, 0.06f + rand01() * 0.08f);
+            } else if (mode == 7) { // Alarms & Sirens
+                sp.synthMode = SynthEngineMode::Chiptune;
+                sp.set(ParamId::Frequency, 520.0f + rand01() * 300.0f);
+                sp.set(ParamId::VibratoDepth, 45.0f);
+                sp.set(ParamId::VibratoSpeed, 6.0f + rand01() * 8.0f);
+                sp.set(ParamId::SoundDuration, 0.55f);
+            } else if (mode == 8) { // AdLib FM Arcade
+                sp.synthMode = SynthEngineMode::AdLibOPL2;
+                sp.oplPatchIndex = (i * 11) % kAdLibPatchCount;
+                sp.set(ParamId::Frequency, 180.0f + rand01() * 440.0f);
+                sp.set(ParamId::SoundDuration, 0.45f);
+            } else if (mode == 9) { // Sega YM2612
+                sp.synthMode = SynthEngineMode::GenesisYM2612;
+                sp.ymPatchIndex = i % kYm2612PatchCount;
+                sp.set(ParamId::Frequency, 110.0f + rand01() * 330.0f);
+                sp.set(ParamId::SoundDuration, 0.48f);
+            } else if (mode == 10) { // C64 SID
+                sp.synthMode = SynthEngineMode::C64SID;
+                sp.sidWaveform = i % 7;
+                sp.sidFilterMode = i % 3;
+                sp.set(ParamId::Frequency, 180.0f + rand01() * 420.0f);
+                sp.set(ParamId::SoundDuration, 0.45f);
+            } else if (mode == 11) { // SAM Retro Voice Alerts
+                static constexpr const char* kSamPhrases[6] = {"GAME OVER", "LEVEL UP", "WARNING", "READY", "DANGER", "POWER ON"};
+                sp.synthMode = SynthEngineMode::SamTTS;
+                std::snprintf(sp.samText.data(), sp.samText.size(), "%s", kSamPhrases[i % 6]);
+                sp.set(ParamId::Frequency, 120.0f + rand01() * 45.0f);
+                sp.set(ParamId::SoundDuration, 0.95f);
+            } else if (mode == 12) { // Robot / Dalek
+                sp.synthMode = SynthEngineMode::RobotVoice;
+                sp.robotPresetType = i % kRobotPresetCount;
+                sp.set(ParamId::Frequency, 110.0f + rand01() * 60.0f);
+                sp.set(ParamId::SoundDuration, 0.65f);
+            } else if (mode == 13) { // Karplus Plucks
                 sp.synthMode = SynthEngineMode::KarplusString;
                 sp.set(ParamId::Frequency, 220.0f + rand01() * 440.0f);
                 sp.karplusBright = 50.0f + rand01() * 45.0f;
                 sp.set(ParamId::SoundDuration, 0.75f);
+            } else { // Wavetable Sci-Fi
+                sp.synthMode = SynthEngineMode::WavetableMorph;
+                sp.wtBankIndex = i % kWavetableBankCount;
+                sp.wtPos = rand01() * 100.0f;
+                sp.set(ParamId::Frequency, 200.0f + rand01() * 380.0f);
+                sp.set(ParamId::SoundDuration, 0.65f);
             }
             std::vector<float> buf;
             SynthVoice::renderOffline(sp, 44100.0, 2, buf);
@@ -3442,6 +3902,808 @@ void StudioUI::drawSfxPackGenWindow() {
 
     ImGui::End();
     ImGui::PopStyleColor(4);
+}
+
+// ============================================================================
+// Super Studio Window 5: Custom Instrument Creator & Loop Forge (Royal Purple)
+// ============================================================================
+void StudioUI::drawInstrumentCreatorWindow() {
+    if (!showInstCreator_) return;
+
+    if (!instDraftInit_) {
+        instDraft_ = project_.params;
+        instSampleBuf_ = (project_.params.synthMode == SynthEngineMode::LoFiSampler) ? getGlobalSamplerBuffer() : nullptr;
+        instDraftInit_ = true;
+        instPreviewDirty_ = true;
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.11f, 0.04f, 0.18f, 0.97f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.15f, 0.06f, 0.24f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.36f, 0.10f, 0.58f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.58f, 0.18f, 0.88f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.76f, 0.38f, 1.0f, 0.90f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.15f, 0.68f, 1.0f));
+
+    ImGui::SetNextWindowSize(ImVec2(880.0f, 560.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Custom Instrument Creator & Loop Forge (instrument/)", &showInstCreator_)) {
+        ImGui::End();
+        ImGui::PopStyleColor(6);
+        return;
+    }
+
+    auto rebuildCustomWaveFromHarmonics = [&]() {
+        float maxAmp = 0.001f;
+        for (int i = 0; i < kCustomWaveSize; ++i) {
+            const double p = static_cast<double>(i) / static_cast<double>(kCustomWaveSize);
+            double sum = 0.0;
+            for (int h = 0; h < 16; ++h) {
+                sum += static_cast<double>(instHarmonics_[static_cast<size_t>(h)]) * std::sin(kTwoPi * static_cast<double>(h + 1) * p);
+            }
+            instDraft_.customWave[static_cast<size_t>(i)] = static_cast<float>(sum);
+            maxAmp = std::max(maxAmp, std::abs(instDraft_.customWave[static_cast<size_t>(i)]));
+        }
+        for (float& s : instDraft_.customWave) {
+            s = std::clamp(s / maxAmp, -1.0f, 1.0f);
+        }
+        instDraft_.synthMode = SynthEngineMode::Chiptune;
+        instDraft_.primaryWaveform = WaveformType::Custom;
+        instDraft_.set(ParamId::WaveformBlend, 0.0f);
+        if (instDraft_.get(ParamId::MasterVolume) < 20.0f) instDraft_.set(ParamId::MasterVolume, 75.0f);
+        project_.params = instDraft_;
+        markWaveformDirty(false);
+        instPreviewDirty_ = true;
+    };
+
+    if (instPreviewDirty_) {
+        SynthParams prevP = instDraft_;
+        prevP.set(ParamId::SoundDuration, std::min(prevP.get(ParamId::SoundDuration), 1.0f));
+        SynthVoice pv;
+        pv.prepare(16000.0);
+        pv.trigger(prevP, true);
+        if (prevP.synthMode == SynthEngineMode::LoFiSampler) {
+            const auto sb = instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer();
+            if (sb) pv.setCustomSampleBuffer(sb);
+        }
+        const size_t frames = static_cast<size_t>(std::max(0.1f, prevP.get(ParamId::SoundDuration)) * 16000.0f);
+        std::vector<float> st(frames * 2u, 0.0f);
+        pv.renderStereo(st.data(), frames, false);
+        instPreviewWave_.resize(200);
+        for (size_t i = 0; i < 200; ++i) {
+            const size_t idx = (frames > 0) ? (i * frames / 200u) : 0;
+            instPreviewWave_[i] = (idx * 2u < st.size()) ? st[idx * 2u] : 0.0f;
+        }
+        instPreviewDirty_ = false;
+    }
+
+    if (instLoopPreview_) {
+        instLoopAccum_ += ImGui::GetIO().DeltaTime;
+        const double loopPeriod = std::clamp(static_cast<double>(instDraft_.get(ParamId::SoundDuration)), 0.35, 3.0);
+        if (instLoopAccum_ >= loopPeriod) {
+            instLoopAccum_ = 0.0;
+            audio_.triggerCustomPolyNote(instDraft_, instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer());
+        }
+    }
+
+    // Left column: Saved Custom Instruments (1..100+) auto-loaded from <exe_dir>/instrument/
+    ImGui::BeginChild("##InstSavedList", ImVec2(240.0f, 0.0f), true);
+    ImGui::TextColored(ImVec4(0.85f, 0.62f, 1.0f, 1.0f), "Saved Instruments");
+    if (ImGui::SmallButton("Refresh Folder")) {
+        presets_.reloadCustomInstruments();
+    }
+    ImGui::Separator();
+
+    int customCount = 0;
+    for (const auto& p : presets_.presets()) {
+        if (p.category != "Custom Instruments") continue;
+        ++customCount;
+        const bool sel = (project_.activePresetName == p.name);
+        if (ImGui::Selectable(p.name.c_str(), sel)) {
+            project_.params = p.params;
+            project_.activePresetName = p.name;
+            activePresetId_ = p.id;
+            instDraft_ = p.params;
+            if (!p.customSamplePath.empty()) {
+                auto sb = std::make_shared<SamplerBuffer>();
+                if (loadWavForSampler(p.customSamplePath, *sb, nullptr)) {
+                    sb->rootMidi = p.params.samplerRootMidi;
+                    sb->nativeBits = static_cast<int>(p.params.samplerBits);
+                    sb->loopEnabled = p.customSampleLoop;
+                    const double scale = static_cast<double>(sb->sampleRate) / static_cast<double>(std::max(8000, p.customSampleOrigRate));
+                    sb->loopStart = static_cast<uint32_t>(std::llround(static_cast<double>(p.customSampleLoopStart) * scale));
+                    sb->loopEnd = std::min<uint32_t>(static_cast<uint32_t>(sb->monoSamples.size()), static_cast<uint32_t>(std::llround(static_cast<double>(p.customSampleLoopEnd) * scale)));
+                    instSampleBuf_ = sb;
+                    setGlobalSamplerBuffer(sb);
+                }
+            } else {
+                instSampleBuf_.reset();
+            }
+            if (project_.params.synthMode == SynthEngineMode::LoFiSampler) {
+                lastPianoMidi_ = project_.params.samplerRootMidi;
+            }
+            slSyncToPiano_ = false;
+            std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", p.name.c_str());
+            instPreviewDirty_ = true;
+            markWaveformDirty(true);
+            audio_.updateParams(project_.params);
+        }
+    }
+    if (customCount == 0) {
+        ImGui::TextDisabled("No custom instruments yet.\nSave one on the right!");
+    } else {
+        ImGui::Separator();
+        ImGui::TextDisabled("Loaded: %d instrument(s)", customCount);
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    // Right column: Live Tone & Loop Graphics + Save
+    ImGui::BeginChild("##InstForge", ImVec2(0.0f, 0.0f), true);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.92f, 0.18f, 0.58f, 1.0f));
+    if (ImGui::Button("Random Instrument")) {
+        uint32_t st = nextSoundLabEntropySeed();
+        auto nextU32 = [&]() -> uint32_t {
+            uint32_t z = (st += 0x9E3779B9u);
+            z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
+            z = (z ^ (z >> 13)) * 0xC2B2AE35u;
+            return z ^ (z >> 16);
+        };
+        auto r01 = [&]() -> float { return static_cast<float>(nextU32() >> 8) / static_cast<float>(0x01000000u); };
+        auto rRange = [&](float lo, float hi) -> float { return lo + (hi - lo) * r01(); };
+        auto rInt = [&](int lo, int hi) -> int { return (hi <= lo) ? lo : (lo + static_cast<int>(nextU32() % static_cast<uint32_t>(hi - lo + 1))); };
+
+        static constexpr const char* kAdj[12] = {"Neon", "Hyper", "Cosmic", "Analog", "Cyber", "Crystal", "Velvet", "Solar", "Retro", "Acid", "Quantum", "Turbo"};
+        static constexpr const char* kNoun[12] = {"Synth", "Bell", "Bass", "Pluck", "Lead", "Organ", "Pad", "Brass", "Voice", "Wave", "Chord", "Pulse"};
+
+        instDraft_.resetDefaults();
+        instSampleBuf_.reset();
+        const int mode = rInt(0, 8);
+        const int midiNote = rInt(42, 69);
+        const float noteHz = 440.0f * std::pow(2.0f, static_cast<float>(midiNote - 69) / 12.0f);
+        instDraft_.set(ParamId::Frequency, noteHz);
+        instDraft_.set(ParamId::PitchStart, noteHz);
+        instDraft_.set(ParamId::PitchEnd, noteHz);
+        instDraft_.set(ParamId::MasterVolume, 85.0f);
+        instDraft_.set(ParamId::Attack, rRange(2.0f, 90.0f));
+        instDraft_.set(ParamId::Decay, rRange(60.0f, 650.0f));
+        instDraft_.set(ParamId::Sustain, rRange(25.0f, 95.0f));
+        instDraft_.set(ParamId::Release, rRange(80.0f, 650.0f));
+        instDraft_.set(ParamId::SoundDuration, rRange(0.75f, 2.2f));
+        instDraft_.set(ParamId::FilterCutoff, rRange(650.0f, 16500.0f));
+        instDraft_.set(ParamId::Resonance, rRange(5.0f, 78.0f));
+        instDraft_.set(ParamId::VibratoDepth, (r01() < 0.55f) ? rRange(6.0f, 45.0f) : 0.0f);
+        instDraft_.set(ParamId::VibratoSpeed, rRange(2.0f, 9.5f));
+        instDraft_.set(ParamId::Distortion, (r01() < 0.45f) ? rRange(8.0f, 55.0f) : 0.0f);
+        instDraft_.set(ParamId::OscillatorDetune, rRange(-22.0f, 22.0f));
+        instDraft_.set(ParamId::StereoWidth, rRange(60.0f, 185.0f));
+        instDraft_.set(ParamId::DelayMix, (r01() < 0.50f) ? rRange(12.0f, 48.0f) : 0.0f);
+        instDraft_.set(ParamId::ReverbMix, (r01() < 0.60f) ? rRange(12.0f, 52.0f) : 0.0f);
+        instDraft_.arpMode = (r01() < 0.25f) ? rInt(1, 5) : 0;
+
+        std::string genName;
+        if (mode == 0) {
+            // Sculpted 16-harmonic Custom Wave
+            const int recipe = rInt(0, 4);
+            for (int h = 0; h < 16; ++h) {
+                const float inv = 1.0f / static_cast<float>(h + 1);
+                if (recipe == 0) instHarmonics_[static_cast<size_t>(h)] = (h % 2 == 0) ? rRange(-1.0f, 1.0f) * inv : 0.0f; // Hollow reed/clarinet
+                else if (recipe == 1) instHarmonics_[static_cast<size_t>(h)] = (h < 6 || h == 9 || h == 13) ? rRange(-0.9f, 0.9f) : 0.0f; // Metallic/Bell
+                else if (recipe == 2) instHarmonics_[static_cast<size_t>(h)] = rRange(0.2f, 1.0f) * inv * ((h % 2 == 0) ? 1.0f : -0.7f); // Warm Brass/Saw
+                else if (recipe == 3) instHarmonics_[static_cast<size_t>(h)] = (h == 0 || h == 1 || h == 3 || h == 7) ? rRange(0.3f, 1.0f) : rRange(-0.2f, 0.2f); // Organ Drawbar
+                else instHarmonics_[static_cast<size_t>(h)] = rRange(-1.0f, 1.0f) * std::pow(inv, rRange(0.25f, 1.1f)); // Wild Harmonic
+            }
+            instHarmonics_[0] = std::max(0.35f, std::abs(instHarmonics_[0]));
+            rebuildCustomWaveFromHarmonics();
+            genName = std::string(kAdj[rInt(0, 11)]) + " " + kNoun[rInt(0, 11)];
+        } else if (mode == 1) {
+            instDraft_.synthMode = SynthEngineMode::AdLibOPL2;
+            instDraft_.oplPatchIndex = rInt(0, kAdLibPatchCount - 1);
+            genName = std::string("OPL ") + getAdLibPatch(instDraft_.oplPatchIndex).name;
+        } else if (mode == 2) {
+            instDraft_.synthMode = SynthEngineMode::GenesisYM2612;
+            instDraft_.ymPatchIndex = rInt(0, kYm2612PatchCount - 1);
+            genName = std::string("FM ") + ym2612PatchName(instDraft_.ymPatchIndex);
+        } else if (mode == 3) {
+            instDraft_.synthMode = SynthEngineMode::C64SID;
+            instDraft_.sidWaveform = rInt(0, 6);
+            instDraft_.sidFilterMode = rInt(0, 2);
+            instDraft_.sidRingMod = (r01() < 0.35f);
+            instDraft_.set(ParamId::PulseWidth, rRange(12.0f, 82.0f));
+            genName = std::string(kAdj[rInt(0, 11)]) + " SID";
+        } else if (mode == 4) {
+            instDraft_.synthMode = SynthEngineMode::WavetableMorph;
+            instDraft_.wtBankIndex = rInt(0, kWavetableBankCount - 1);
+            instDraft_.wtPos = rRange(0.0f, 100.0f);
+            instDraft_.wtScanSpeed = rRange(8.0f, 85.0f);
+            genName = std::string("WT ") + wavetableBankName(instDraft_.wtBankIndex);
+        } else if (mode == 5) {
+            instDraft_.synthMode = SynthEngineMode::KarplusString;
+            instDraft_.karplusBright = rRange(25.0f, 98.0f);
+            instDraft_.karplusDamping = rRange(5.0f, 55.0f);
+            genName = std::string(kAdj[rInt(0, 11)]) + " String";
+        } else if (mode == 6) {
+            instDraft_.synthMode = SynthEngineMode::RobotVoice;
+            instDraft_.robotPresetType = rInt(0, kRobotPresetCount - 1);
+            instDraft_.robotFormantShift = rRange(-40.0f, 40.0f);
+            instDraft_.robotBuzz = rRange(40.0f, 95.0f);
+            instDraft_.robotRingMod = rRange(15.0f, 85.0f);
+            genName = std::string("Vox ") + robotPresetName(instDraft_.robotPresetType);
+        } else if (mode == 7) {
+            static constexpr const char* kSamInstWords[8] = {"PIXELWAVE", "CYBER", "FUTURE", "LASER", "POWER", "HYPER", "SYNTH", "ROBOT"};
+            instDraft_.synthMode = SynthEngineMode::SamTTS;
+            const char* w = kSamInstWords[rInt(0, 7)];
+            std::snprintf(instDraft_.samText.data(), instDraft_.samText.size(), "%s", w);
+            instDraft_.samSpeed = rRange(0.70f, 1.45f);
+            instDraft_.samMouth = rRange(25.0f, 85.0f);
+            instDraft_.samThroat = rRange(20.0f, 85.0f);
+            instDraft_.set(ParamId::SoundDuration, 1.8f);
+            genName = std::string("SAM ") + w;
+        } else {
+            // SoundLab Procedural Stereo Hybrid Instrument at exact 1:1 native speed!
+            const int sr = std::max(8000, audio_.sampleRate());
+            SoundLabPatch slp = generateSoundLabPatch("", 7, nextU32(), 2.2f);
+            std::vector<float> stBuf;
+            SoundLabEngine::renderOffline(slp, sr, stBuf);
+            const size_t frames = stBuf.size() / 2u;
+            auto sb = std::make_shared<SamplerBuffer>();
+            sb->sampleRate = sr;
+            sb->rootMidi = slp.baseMidi;
+            sb->nativeBits = 16;
+            sb->fileName = slp.name;
+            sb->monoSamples.resize(frames);
+            sb->rightSamples.resize(frames);
+            for (size_t k = 0; k < frames; ++k) {
+                sb->monoSamples[k] = stBuf[k * 2u];
+                sb->rightSamples[k] = stBuf[k * 2u + 1u];
+            }
+            instSampleBuf_ = sb;
+            setGlobalSamplerBuffer(sb);
+            instDraft_.resetDefaults();
+            instDraft_.synthMode = SynthEngineMode::LoFiSampler;
+            instDraft_.samplerRootMidi = slp.baseMidi;
+            instDraft_.samplerBits = 16.0f;
+            const float rootHz = 440.0f * std::pow(2.0f, static_cast<float>(slp.baseMidi - 69) / 12.0f);
+            instDraft_.set(ParamId::Frequency, rootHz);
+            instDraft_.set(ParamId::PitchStart, rootHz);
+            instDraft_.set(ParamId::PitchEnd, rootHz);
+            instDraft_.set(ParamId::PitchSweep, 0.0f);
+            instDraft_.set(ParamId::FineTune, 0.0f);
+            instDraft_.set(ParamId::Attack, 1.0f);
+            instDraft_.set(ParamId::Decay, 10.0f);
+            instDraft_.set(ParamId::Sustain, 100.0f);
+            instDraft_.set(ParamId::Release, 25.0f);
+            instDraft_.set(ParamId::SoundDuration, 2.2f);
+            instDraft_.set(ParamId::FilterCutoff, 20000.0f);
+            instDraft_.set(ParamId::Resonance, 0.0f);
+            instDraft_.set(ParamId::MasterVolume, 100.0f);
+            instDraft_.set(ParamId::MasterDynamics, 0.0f);
+            lastPianoMidi_ = slp.baseMidi;
+            genName = slp.name;
+        }
+
+        if (genName.find('#') == std::string::npos) {
+            char tag[16];
+            std::snprintf(tag, sizeof(tag), " #%03X", nextU32() & 0xFFFu);
+            genName += tag;
+        }
+        std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", genName.c_str());
+
+        project_.params = instDraft_;
+        project_.activePresetName = instNameBuf_;
+        if (instSampleBuf_) setGlobalSamplerBuffer(instSampleBuf_);
+        slSyncToPiano_ = false;
+        audio_.updateParams(project_.params);
+        instPreviewDirty_ = true;
+        markWaveformDirty(true);
+        audio_.triggerCustomPolyNote(instDraft_, instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer());
+        setStatus("Generated Random Instrument: " + genName);
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Generate a brand-new unique instrument across Harmonics, AdLib, YM2612, SID, Wavetable, Karplus, Robot, SAM, & SoundLab!");
+    ImGui::SameLine();
+    if (ImGui::Button("Capture Last Synth / Note")) {
+        instDraft_ = project_.params;
+        instSampleBuf_ = (project_.params.synthMode == SynthEngineMode::LoFiSampler) ? getGlobalSamplerBuffer() : nullptr;
+        const int capMidi = (instDraft_.synthMode == SynthEngineMode::LoFiSampler)
+            ? instDraft_.samplerRootMidi
+            : lastPianoMidi_;
+        const float hz = 440.0f * std::pow(2.0f, static_cast<float>(capMidi - 69) / 12.0f);
+        instDraft_.set(ParamId::Frequency, hz);
+        instDraft_.set(ParamId::PitchStart, hz);
+        instDraft_.set(ParamId::PitchEnd, hz);
+        if (!project_.activePresetName.empty()) {
+            std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", project_.activePresetName.c_str());
+        }
+        instPreviewDirty_ = true;
+        setStatus("Captured exact last sound (" + std::string(instNameBuf_) + ") at 1:1 speed!");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Play Note")) {
+        audio_.triggerCustomPolyNote(instDraft_, instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer());
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox("Loop Live", &instLoopPreview_);
+    ImGui::SameLine();
+    if (ImGui::Button("Load to Piano")) {
+        project_.params = instDraft_;
+        project_.activePresetName = instNameBuf_;
+        if (instDraft_.synthMode == SynthEngineMode::LoFiSampler && instSampleBuf_) {
+            setGlobalSamplerBuffer(instSampleBuf_);
+            lastPianoMidi_ = instDraft_.samplerRootMidi;
+        }
+        slSyncToPiano_ = false;
+        audio_.updateParams(project_.params);
+        markWaveformDirty(true);
+        setStatus("Loaded custom instrument to Piano: " + std::string(instNameBuf_));
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.88f, 0.65f, 1.0f, 1.0f), "Live Harmonic Tone Shaper (Drag bars to sculpt wave)");
+    const float availW = std::max(200.0f, ImGui::GetContentRegionAvail().x);
+    for (int h = 0; h < 16; ++h) {
+        if (h > 0) ImGui::SameLine(0.0f, 3.0f);
+        char hId[24];
+        std::snprintf(hId, sizeof(hId), "##ih_%d", h);
+        if (ImGui::VSliderFloat(hId, ImVec2((availW - 48.0f) / 16.0f, 82.0f), &instHarmonics_[static_cast<size_t>(h)], -1.0f, 1.0f, "")) {
+            rebuildCustomWaveFromHarmonics();
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            audio_.triggerCustomPolyNote(instDraft_, getGlobalSamplerBuffer());
+        }
+    }
+
+    // Live Waveform Preview Graph
+    ImGui::TextColored(ImVec4(0.45f, 0.92f, 1.0f, 1.0f), "Live Instrument Tone Preview");
+    const ImVec2 wp0 = ImGui::GetCursorScreenPos();
+    const ImVec2 wp1(wp0.x + availW, wp0.y + 84.0f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(wp0, wp1, IM_COL32(18, 8, 30, 255), 6.0f);
+    dl->AddRect(wp0, wp1, IM_COL32(180, 90, 255, 160), 6.0f);
+    if (instPreviewWave_.size() > 1) {
+        const float midY = wp0.y + 42.0f;
+        for (size_t i = 1; i < instPreviewWave_.size(); ++i) {
+            const float x0 = wp0.x + (static_cast<float>(i - 1) / 199.0f) * availW;
+            const float x1 = wp0.x + (static_cast<float>(i) / 199.0f) * availW;
+            const float y0 = midY - instPreviewWave_[i - 1] * 36.0f;
+            const float y1 = midY - instPreviewWave_[i] * 36.0f;
+            dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(190, 110, 255, 255), 2.0f);
+        }
+    }
+    ImGui::Dummy(ImVec2(availW, 88.0f));
+
+    // Tone & Loop Controls
+    int engIdx = static_cast<int>(instDraft_.synthMode);
+    if (ImGui::BeginCombo("Engine##InstEng", synthEngineModeName(instDraft_.synthMode))) {
+        for (int e = 0; e < static_cast<int>(SynthEngineMode::Count); ++e) {
+            const auto sm = static_cast<SynthEngineMode>(e);
+            if (ImGui::Selectable(synthEngineModeName(sm), e == engIdx)) {
+                instDraft_.synthMode = sm;
+                instPreviewDirty_ = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    float cutoff = instDraft_.get(ParamId::FilterCutoff);
+    if (ImGui::SliderFloat("Brightness (Cutoff)", &cutoff, 120.0f, 18000.0f, "%.0f Hz")) {
+        instDraft_.set(ParamId::FilterCutoff, cutoff);
+        instPreviewDirty_ = true;
+    }
+    float sus = instDraft_.get(ParamId::Sustain);
+    if (ImGui::SliderFloat("Loop Sustain", &sus, 0.0f, 100.0f, "%.0f%%")) {
+        instDraft_.set(ParamId::Sustain, sus);
+        instPreviewDirty_ = true;
+    }
+    float vibD = instDraft_.get(ParamId::VibratoDepth);
+    if (ImGui::SliderFloat("Loop Vibrato", &vibD, 0.0f, 100.0f, "%.0f%%")) {
+        instDraft_.set(ParamId::VibratoDepth, vibD);
+        instPreviewDirty_ = true;
+    }
+    float drive = instDraft_.get(ParamId::Distortion);
+    if (ImGui::SliderFloat("Tone Drive", &drive, 0.0f, 100.0f, "%.0f%%")) {
+        instDraft_.set(ParamId::Distortion, drive);
+        instPreviewDirty_ = true;
+    }
+    float det = instDraft_.get(ParamId::OscillatorDetune);
+    if (ImGui::SliderFloat("Chorus Detune", &det, -50.0f, 50.0f, "%.1f ct")) {
+        instDraft_.set(ParamId::OscillatorDetune, det);
+        instPreviewDirty_ = true;
+    }
+
+    ImGui::Separator();
+    ImGui::InputText("Instrument Name", instNameBuf_, sizeof(instNameBuf_));
+    if (ImGui::Button("Quick Save (Use Name Above)", ImVec2(240.0f, 34.0f))) {
+        std::string err;
+        const auto saveSmp = (instDraft_.synthMode == SynthEngineMode::LoFiSampler)
+            ? (instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer())
+            : nullptr;
+        if (ProjectManager::saveCustomInstrument(instNameBuf_, instDraft_, &err, saveSmp)) {
+            presets_.reloadCustomInstruments();
+            project_.params = instDraft_;
+            project_.activePresetName = instNameBuf_;
+            if (saveSmp) setGlobalSamplerBuffer(saveSmp);
+            slSyncToPiano_ = false;
+            audio_.updateParams(project_.params);
+            markWaveformDirty(true);
+            setStatus("Saved custom instrument: " + std::string(instNameBuf_) + " -> instrument/");
+        } else {
+            setStatus("Save instrument failed: " + err, true);
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save As... (Choose File Name)", ImVec2(-1.0f, 34.0f))) {
+#ifdef _WIN32
+        const std::string instDir = ProjectManager::getExeInstrumentDir();
+        std::error_code ec;
+        std::filesystem::create_directories(instDir, ec);
+        char filePath[MAX_PATH] = "";
+        std::snprintf(filePath, sizeof(filePath), "%s.pwinst.json", instNameBuf_[0] ? instNameBuf_ : "custom_inst");
+        OPENFILENAMEA ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = "PixelWave Instrument (*.pwinst.json)\0*.pwinst.json\0";
+        ofn.lpstrInitialDir = instDir.c_str();
+        ofn.lpstrFile = filePath;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = "pwinst.json";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+        if (GetSaveFileNameA(&ofn)) {
+            std::string pathStr = filePath;
+            if (pathStr.size() < 12 || pathStr.compare(pathStr.size() - 12, 12, ".pwinst.json") != 0) {
+                pathStr += ".pwinst.json";
+            }
+            std::string stem = std::filesystem::path(pathStr).filename().string();
+            if (stem.size() > 12) stem.resize(stem.size() - 12);
+            std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", stem.c_str());
+            std::string err;
+            const auto saveSmp = (instDraft_.synthMode == SynthEngineMode::LoFiSampler)
+                ? (instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer())
+                : nullptr;
+            if (ProjectManager::saveCustomInstrumentToPath(pathStr, stem, instDraft_, &err, saveSmp)) {
+                presets_.reloadCustomInstruments();
+                project_.params = instDraft_;
+                project_.activePresetName = stem;
+                if (saveSmp) setGlobalSamplerBuffer(saveSmp);
+                slSyncToPiano_ = false;
+                audio_.updateParams(project_.params);
+                markWaveformDirty(true);
+                setStatus("Saved custom instrument: " + stem + " (" + pathStr + ")");
+            } else {
+                setStatus("Save instrument failed: " + err, true);
+            }
+        }
+#endif
+    }
+
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::PopStyleColor(6);
+}
+
+SynthParams StudioUI::buildTrackerInstSynthParams(const TrackerInstrument& ti, int midiNote, float volume01) const {
+    return AudioEngine::buildTrackerVoiceParams(ti, midiNote, volume01, (ti.engine == SynthEngineMode::SamTTS) ? 2.5f : 12.0f);
+}
+
+void StudioUI::auditionTrackerInstrument(int slotIdx, int midiNote) {
+    if (slotIdx < 1 || slotIdx > kMaxTrackerInstruments) return;
+    const auto& ti = trackerSong_.instruments[static_cast<size_t>(slotIdx)];
+    if (ti.engine == SynthEngineMode::LoFiSampler && (!ti.sampleBuf || ti.sampleBuf->monoSamples.empty())) {
+        setStatus("Instrument slot has no PCM sample loaded.", true);
+        return;
+    }
+    // Use the exact same TrackerEngineState voice path & song instrument directly in AudioEngine (3s max)
+    audio_.auditionTrackerInstrument(slotIdx, midiNote, ti.defaultVolume, 3.0f);
+}
+
+bool StudioUI::exportTrackerInstrumentWav(const TrackerInstrument& ti, const std::string& path, int midiNote, std::string* errOut) {
+    std::string localErr;
+    if (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf && !ti.sampleBuf->monoSamples.empty()) {
+        if (AudioExporter::writeWavFile(path, ti.sampleBuf->monoSamples, std::max(8000, ti.sampleBuf->sampleRate), 1, WavBitDepth::PCM16, localErr)) {
+            return true;
+        }
+        if (errOut) *errOut = localErr;
+        return false;
+    }
+
+    // Render synth instrument note offline using SynthVoice
+    constexpr int kSr = 44100;
+    const float durSec = (ti.engine == SynthEngineMode::SamTTS) ? 2.2f : 1.6f;
+    const size_t totalFrames = static_cast<size_t>(durSec * static_cast<float>(kSr));
+    SynthParams sp = buildTrackerInstSynthParams(ti, midiNote, ti.defaultVolume);
+    sp.set(ParamId::SoundDuration, durSec);
+
+    SynthVoice voice;
+    voice.prepare(kSr);
+    voice.trigger(sp, true);
+    if (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf) {
+        voice.setCustomSampleBuffer(ti.sampleBuf);
+    }
+
+    std::vector<float> interleaved(totalFrames * 2, 0.0f);
+    voice.renderStereo(interleaved.data(), totalFrames, false);
+    for (float& s : interleaved) s = std::clamp(s, -1.0f, 1.0f);
+    if (AudioExporter::writeWavFile(path, interleaved, kSr, 2, WavBitDepth::PCM16, localErr)) {
+        return true;
+    }
+    if (errOut) *errOut = localErr;
+    return false;
+}
+
+void StudioUI::applyTrackerInstToPiano(const TrackerInstrument& ti) {
+    beforeSnapshotStereo_ = previewStereo_;
+    project_.params = buildTrackerInstSynthParams(ti, 60, ti.defaultVolume);
+    project_.activePresetName = ti.name.empty() ? "Tracker Instrument" : ti.name;
+    if (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf) {
+        setGlobalSamplerBuffer(ti.sampleBuf);
+    }
+    slSyncToPiano_ = false;
+    markWaveformDirty(true);
+    audio_.updateParams(project_.params);
+    if (audio_.isMidiPlaying()) audio_.midiSetUseSelectedInstrument(true);
+    setStatus("Piano & Synth now using Tracker Instrument: " + project_.activePresetName);
+}
+
+void StudioUI::sendTrackerInstsToSongStudio() {
+    auto trackerEngineToSongEng = [](SynthEngineMode m) -> int {
+        switch (m) {
+        case SynthEngineMode::Chiptune: return 0;
+        case SynthEngineMode::AdLibOPL2: return 1;
+        case SynthEngineMode::RobotVoice: return 2;
+        case SynthEngineMode::SamTTS: return 3;
+        case SynthEngineMode::GenesisYM2612: return 4;
+        case SynthEngineMode::C64SID: return 5;
+        case SynthEngineMode::KarplusString: return 6;
+        case SynthEngineMode::WavetableMorph: return 7;
+        case SynthEngineMode::LoFiSampler: return 8;
+        default: return 0;
+        }
+    };
+
+    int assigned = 0;
+    for (int i = 1; i <= kMaxTrackerInstruments && assigned < AudioEngine::kSongTracks; ++i) {
+        const auto& ti = trackerSong_.instruments[static_cast<size_t>(i)];
+        const bool hasSample = (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf && !ti.sampleBuf->monoSamples.empty());
+        const bool nonDefault = hasSample || (ti.engine != SynthEngineMode::Chiptune) || (ti.name != "Chip Lead" && ti.name.rfind("Empty", 0) != 0);
+        if (!nonDefault) continue;
+
+        const int eng = trackerEngineToSongEng(ti.engine);
+        int instIdx = ti.subPatch;
+        if (ti.engine == SynthEngineMode::Chiptune || ti.engine == SynthEngineMode::C64SID) instIdx = ti.waveform;
+        const int volPct = std::clamp(static_cast<int>(ti.defaultVolume * 100.0f), 10, 100);
+        audio_.setSongTrackConfig(assigned, eng, instIdx, volPct, false);
+        audio_.setSongTrackSample(assigned, (ti.engine == SynthEngineMode::LoFiSampler) ? ti.sampleBuf : nullptr);
+        ++assigned;
+    }
+    showSongStudio_ = true;
+    setStatus("Loaded " + std::to_string(assigned) + " tracker instrument(s) into 10-Track Polymorph Studio!");
+}
+
+void StudioUI::drawTrackerInstrumentsWindow() {
+    if (!showTrackerInstruments_) return;
+
+    ImGui::SetNextWindowSize(ImVec2(820.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tracker Instruments — All Sounds (Test & Save)", &showTrackerInstruments_)) {
+        ImGui::End();
+        return;
+    }
+
+    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.65f, 1.0f), "Song: %s (%s)",
+                       trackerSong_.title.c_str(), trackerSong_.sourceFormat.c_str());
+    ImGui::SameLine();
+    ImGui::Checkbox("Active / Used Only", &trackerInstActiveOnly_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Keys Play Tracker Inst", &trackerUseInstOnKeys_);
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.28f, 0.80f, 1.0f));
+    if (ImGui::Button("Send Top 10 -> 10-Track")) {
+        sendTrackerInstsToSongStudio();
+    }
+    ImGui::PopStyleColor();
+
+    ImGui::Checkbox("Use Song Note (Exact Pitch)", &trackerTestUseSongNote_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("Manual Note##TrkAllNote", &trackerTestMidi_, 24, 96, "%d");
+    ImGui::SameLine();
+    if (ImGui::Button("C-3")) { trackerTestMidi_ = 48; trackerTestUseSongNote_ = false; }
+    ImGui::SameLine();
+    if (ImGui::Button("C-4")) { trackerTestMidi_ = 60; trackerTestUseSongNote_ = false; }
+    ImGui::SameLine();
+    if (ImGui::Button("C-5")) { trackerTestMidi_ = 72; trackerTestUseSongNote_ = false; }
+    ImGui::SameLine();
+    if (ImGui::Button("Stop Test")) audio_.stopTrackerAudition();
+
+    // Scan song order/patterns to find exact pitch & volume each instrument is played at in the tracker song
+    std::array<bool, kMaxTrackerInstruments + 1> usedInPat{};
+    std::array<int, kMaxTrackerInstruments + 1> songMidi{};
+    std::array<float, kMaxTrackerInstruments + 1> songVol{};
+    songMidi.fill(-1);
+    for (int i = 1; i <= kMaxTrackerInstruments; ++i) {
+        songVol[static_cast<size_t>(i)] = trackerSong_.instruments[static_cast<size_t>(i)].defaultVolume;
+    }
+    std::array<int, kMaxTrackerChannels> chInst{};
+    chInst.fill(1);
+    auto scanPat = [&](const TrackerPattern& pat) {
+        for (int r = 0; r < pat.rows; ++r) {
+            for (int c = 0; c < pat.channels && c < kMaxTrackerChannels; ++c) {
+                const auto& cell = pat.at(r, c);
+                if (cell.inst >= 1 && cell.inst <= kMaxTrackerInstruments) {
+                    chInst[static_cast<size_t>(c)] = cell.inst;
+                    usedInPat[static_cast<size_t>(cell.inst)] = true;
+                }
+                if (cell.note >= 1 && cell.note <= 96) {
+                    const int inst = std::clamp(chInst[static_cast<size_t>(c)], 1, kMaxTrackerInstruments);
+                    usedInPat[static_cast<size_t>(inst)] = true;
+                    if (songMidi[static_cast<size_t>(inst)] < 0) {
+                        songMidi[static_cast<size_t>(inst)] = trackerNoteToMidi(cell.note);
+                        if (cell.vol <= 64) {
+                            songVol[static_cast<size_t>(inst)] = static_cast<float>(cell.vol) / 64.0f;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if (!trackerSong_.orderList.empty() && !trackerSong_.patterns.empty()) {
+        for (int pIdx : trackerSong_.orderList) {
+            if (pIdx >= 0 && pIdx < static_cast<int>(trackerSong_.patterns.size())) {
+                scanPat(trackerSong_.patterns[static_cast<size_t>(pIdx)]);
+            }
+        }
+    } else {
+        for (const auto& pat : trackerSong_.patterns) scanPat(pat);
+    }
+
+    static constexpr const char* kMidiNoteNames[12] = {"C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"};
+    auto fmtMidi = [&](int m, char* out, size_t cap) {
+        const int mc = std::clamp(m, 12, 108);
+        std::snprintf(out, cap, "%s%d", kMidiNoteNames[mc % 12], (mc / 12) - 1);
+    };
+
+    ImGui::Separator();
+    if (ImGui::BeginTable("##TrkAllInstTable", 6,
+        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+        ImVec2(0.0f, 0.0f))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+        ImGui::TableSetupColumn("Instrument Name", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableSetupColumn("Type / Source", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableSetupColumn("Test (3s max)", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+        ImGui::TableSetupColumn("Select", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+        ImGui::TableSetupColumn("Save Independently", ImGuiTableColumnFlags_WidthFixed, 152.0f);
+        ImGui::TableHeadersRow();
+
+        int shownCount = 0;
+        for (int i = 1; i <= kMaxTrackerInstruments; ++i) {
+            const auto& ti = trackerSong_.instruments[static_cast<size_t>(i)];
+            const bool hasSample = (ti.engine == SynthEngineMode::LoFiSampler && ti.sampleBuf && !ti.sampleBuf->monoSamples.empty());
+            const bool isEmptySampler = (ti.engine == SynthEngineMode::LoFiSampler && !hasSample);
+            const bool isActive = !isEmptySampler && (hasSample || usedInPat[static_cast<size_t>(i)] || (ti.engine != SynthEngineMode::Chiptune) || (ti.name != "Chip Lead" && ti.name.rfind("Empty", 0) != 0));
+            if (trackerInstActiveOnly_ && !isActive) continue;
+            ++shownCount;
+
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+
+            // Col 0: Slot
+            ImGui::TableSetColumnIndex(0);
+            char slotLbl[16];
+            std::snprintf(slotLbl, sizeof(slotLbl), "%02X", i);
+            const bool isCur = (i == trackerInstCursor_);
+            if (isCur) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.90f, 1.0f));
+            if (ImGui::SmallButton(slotLbl)) {
+                trackerInstCursor_ = i;
+                std::snprintf(trackerSamBuf_, sizeof(trackerSamBuf_), "%s", ti.samText.c_str());
+            }
+            if (isCur) ImGui::PopStyleColor();
+
+            // Col 1: Name
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(ti.name.empty() ? "(Unnamed)" : ti.name.c_str());
+
+            // Col 2: Type / Source
+            ImGui::TableSetColumnIndex(2);
+            if (ti.engine == SynthEngineMode::LoFiSampler) {
+                if (hasSample) {
+                    ImGui::TextColored(ImVec4(0.30f, 0.90f, 1.0f, 1.0f), "WAV (%zu smp, %dHz%s)",
+                                       ti.sampleBuf->monoSamples.size(), ti.sampleBuf->sampleRate,
+                                       ti.sampleBuf->loopEnabled ? ", Loop" : "");
+                } else {
+                    ImGui::TextDisabled("WAV (empty)");
+                }
+            } else if (ti.engine == SynthEngineMode::AdLibOPL2) {
+                ImGui::Text("AdLib: %s", getAdLibPatch(ti.subPatch).name);
+            } else if (ti.engine == SynthEngineMode::GenesisYM2612) {
+                ImGui::Text("YM2612: %s", ym2612PatchName(ti.subPatch));
+            } else {
+                ImGui::Text("%s", synthEngineModeName(ti.engine));
+            }
+
+            // Col 3: Test Note (plays exact song note & volume by default, <= 3s max)
+            ImGui::TableSetColumnIndex(3);
+            const int useMidi = (trackerTestUseSongNote_ && songMidi[static_cast<size_t>(i)] >= 0)
+                ? songMidi[static_cast<size_t>(i)]
+                : trackerTestMidi_;
+            const float useVol = (trackerTestUseSongNote_ && songMidi[static_cast<size_t>(i)] >= 0)
+                ? songVol[static_cast<size_t>(i)]
+                : ti.defaultVolume;
+            char noteTxt[12];
+            fmtMidi(useMidi, noteTxt, sizeof(noteTxt));
+            char testBtnLbl[32];
+            std::snprintf(testBtnLbl, sizeof(testBtnLbl), "Play %s", noteTxt);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.62f, 0.34f, 1.0f));
+            if (ImGui::SmallButton(testBtnLbl)) {
+                trackerInstCursor_ = i;
+                std::snprintf(trackerSamBuf_, sizeof(trackerSamBuf_), "%s", ti.samText.c_str());
+                audio_.auditionTrackerInstrument(i, useMidi, useVol, 3.0f);
+            }
+            ImGui::PopStyleColor();
+
+            // Col 4: Select in Tracker / Copy to Main Synth
+            ImGui::TableSetColumnIndex(4);
+            if (isCur) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.90f, 1.0f));
+            if (ImGui::SmallButton(isCur ? "Active" : "Select")) {
+                trackerInstCursor_ = i;
+                std::snprintf(trackerSamBuf_, sizeof(trackerSamBuf_), "%s", ti.samText.c_str());
+            }
+            if (isCur) ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("->Synth")) {
+                trackerInstCursor_ = i;
+                applyTrackerInstToPiano(ti);
+            }
+
+            // Col 5: Save Independently (User Inst + .WAV)
+            ImGui::TableSetColumnIndex(5);
+            if (ImGui::SmallButton("Save Inst")) {
+                const SynthParams sp = buildTrackerInstSynthParams(ti, 60, ti.defaultVolume);
+                std::string err;
+                const std::string saveName = ti.name.empty() ? ("Tracker_Inst_" + std::to_string(i)) : ti.name;
+                if (ProjectManager::saveCustomInstrument(saveName, sp, &err, ti.sampleBuf)) {
+                    presets_.reloadCustomInstruments();
+                    setStatus("Saved User Instrument: " + saveName);
+                } else {
+                    setStatus("Save failed: " + err, true);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("WAV")) {
+#ifdef _WIN32
+                const std::string wavDir = ProjectManager::getExeWavDir();
+                std::error_code ec;
+                std::filesystem::create_directories(wavDir, ec);
+                std::string defName = ti.name.empty() ? ("tracker_inst_" + std::to_string(i)) : ti.name;
+                for (char& ch : defName) {
+                    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
+                }
+                defName += ".wav";
+                char filePath[MAX_PATH] = "";
+                std::snprintf(filePath, sizeof(filePath), "%s", defName.c_str());
+                OPENFILENAMEA ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.lpstrFilter = "WAV Audio (*.wav)\0*.wav\0";
+                ofn.lpstrInitialDir = wavDir.c_str();
+                ofn.lpstrFile = filePath;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrDefExt = "wav";
+                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+                if (GetSaveFileNameA(&ofn)) {
+                    std::string err;
+                    if (exportTrackerInstrumentWav(ti, filePath, trackerTestMidi_, &err)) {
+                        setStatus(std::string("Saved instrument WAV: ") + filePath);
+                    } else {
+                        setStatus("WAV export failed: " + err, true);
+                    }
+                }
+#endif
+            }
+
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (shownCount == 0) {
+            ImGui::TextDisabled("No active instruments in this song. Uncheck 'Active / Used Only' to view all 32 slots.");
+        }
+    }
+    ImGui::End();
 }
 
 } // namespace pw

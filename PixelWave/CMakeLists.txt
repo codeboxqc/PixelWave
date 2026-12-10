@@ -168,6 +168,9 @@ add_library(pixelwave_core STATIC
     Effects.cpp
     AdLibSynth.cpp
     ExtraSynths.cpp
+    MidiHardware.cpp
+    SoundLabPatch.cpp
+    SoundLabEngine.cpp
     TrackerModule.cpp
     MidiPlayer.cpp
     RobotVoiceSynth.cpp
@@ -176,6 +179,7 @@ add_library(pixelwave_core STATIC
     ProjectManager.cpp
     Settings.cpp
     AudioExporter.cpp
+    CreativeLab.cpp
 )
 target_include_directories(pixelwave_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -213,9 +217,14 @@ endif()
 add_executable(PixelWaveStudio
     WaveformRenderer.cpp
     UI.cpp
+    SoundLabUI.cpp
+    CreativeLabUI.cpp
     Application.cpp
     main.cpp
 )
+if(WIN32)
+    target_sources(PixelWaveStudio PRIVATE PixelWave.rc)
+endif()
 target_link_libraries(PixelWaveStudio PRIVATE
     pixelwave_core
     imgui_lib

@@ -485,7 +485,7 @@ float WavetableSynth::process(float freqHz, int bankIdx, float posPct, float sca
 // 6. Lo-Fi DPCM Sampler
 // ============================================================================
 bool loadWavForSampler(const std::string& path, SamplerBuffer& outBuf, std::string* errOut) {
-    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, 48000);
+    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 2, 48000);
     ma_decoder dec{};
     if (ma_decoder_init_file(path.c_str(), &cfg, &dec) != MA_SUCCESS) {
         if (errOut) *errOut = "Failed to decode WAV file: " + path;
@@ -494,10 +494,10 @@ bool loadWavForSampler(const std::string& path, SamplerBuffer& outBuf, std::stri
 
     ma_uint64 totalFrames = 0;
     ma_decoder_get_length_in_pcm_frames(&dec, &totalFrames);
-    const size_t maxFrames = 48000u * 10u; // Cap at 10s
+    const size_t maxFrames = 48000u * 30u; // Cap at 30s
     const size_t toRead = (totalFrames > 0) ? std::min<size_t>(static_cast<size_t>(totalFrames), maxFrames) : maxFrames;
 
-    std::vector<float> tmp(toRead, 0.0f);
+    std::vector<float> tmp(toRead * 2u, 0.0f);
     ma_uint64 readFrames = 0;
     ma_decoder_read_pcm_frames(&dec, tmp.data(), toRead, &readFrames);
     ma_decoder_uninit(&dec);
@@ -506,8 +506,18 @@ bool loadWavForSampler(const std::string& path, SamplerBuffer& outBuf, std::stri
         if (errOut) *errOut = "Audio file contained 0 frames.";
         return false;
     }
-    tmp.resize(static_cast<size_t>(readFrames));
-    outBuf.monoSamples = std::move(tmp);
+    const size_t frames = static_cast<size_t>(readFrames);
+    outBuf.monoSamples.resize(frames);
+    outBuf.rightSamples.resize(frames);
+    bool isStereo = false;
+    for (size_t i = 0; i < frames; ++i) {
+        const float l = tmp[i * 2u];
+        const float r = tmp[i * 2u + 1u];
+        outBuf.monoSamples[i] = l;
+        outBuf.rightSamples[i] = r;
+        if (std::abs(l - r) > 1e-5f) isStereo = true;
+    }
+    if (!isStereo) outBuf.rightSamples.clear();
     outBuf.sampleRate = 48000;
     const size_t slash = path.find_last_of("\\/");
     outBuf.fileName = (slash == std::string::npos) ? path : path.substr(slash + 1);
@@ -545,30 +555,57 @@ void LoFiSamplerSynth::setSampleRate(double sampleRate) { sampleRate_ = std::max
 void LoFiSamplerSynth::setSampleBuffer(std::shared_ptr<const SamplerBuffer> buf) { buf_ = std::move(buf); }
 void LoFiSamplerSynth::reset() { playPos_ = 0.0; }
 
-float LoFiSamplerSynth::process(float freqHz, int rootMidi, float bitDepth) {
-    const std::vector<float>& src = (buf_ && !buf_->monoSamples.empty()) ? buf_->monoSamples : builtIn_;
-    const int srcSr = (buf_ && !buf_->monoSamples.empty()) ? buf_->sampleRate : 48000;
-    if (src.empty()) return 0.0f;
+void LoFiSamplerSynth::processStereo(float& outL, float& outR, float freqHz, int rootMidi, float bitDepth) {
+    const bool hasBuf = (buf_ && !buf_->monoSamples.empty());
+    const std::vector<float>& srcL = hasBuf ? buf_->monoSamples : builtIn_;
+    const bool hasStereo = hasBuf && (buf_->rightSamples.size() == srcL.size());
+    const int srcSr = hasBuf ? buf_->sampleRate : 48000;
+    if (srcL.empty()) {
+        outL = outR = 0.0f;
+        return;
+    }
 
     const double rootHz = 440.0 * std::pow(2.0, static_cast<double>(std::clamp(rootMidi, 12, 108) - 69) / 12.0);
-    const double pitchRatio = std::clamp(static_cast<double>(freqHz) / rootHz, 0.125, 8.0);
+    const double rawRatio = static_cast<double>(freqHz) / rootHz;
+    // Snap near-unity ratios to exact 1.0 for bit-accurate 1:1 speed fidelity
+    const double pitchRatio = (std::abs(rawRatio - 1.0) < 1e-4) ? 1.0 : std::clamp(rawRatio, 0.125, 8.0);
     const double inc = pitchRatio * (static_cast<double>(srcSr) / sampleRate_);
 
     const size_t i0 = static_cast<size_t>(playPos_);
-    if (i0 >= src.size()) return 0.0f;
-    const size_t i1 = std::min(i0 + 1, src.size() - 1);
+    if (i0 >= srcL.size()) {
+        outL = outR = 0.0f;
+        return;
+    }
+    const size_t i1 = std::min(i0 + 1, srcL.size() - 1);
     const float frac = static_cast<float>(playPos_ - static_cast<double>(i0));
-    const float raw = src[i0] * (1.0f - frac) + src[i1] * frac;
+    float rawL = (frac < 1e-6f) ? srcL[i0] : (srcL[i0] * (1.0f - frac) + srcL[i1] * frac);
+    float rawR = hasStereo
+        ? ((frac < 1e-6f) ? buf_->rightSamples[i0] : (buf_->rightSamples[i0] * (1.0f - frac) + buf_->rightSamples[i1] * frac))
+        : rawL;
+
     playPos_ += inc;
-    if (buf_ && buf_->loopEnabled && buf_->loopEnd > buf_->loopStart && buf_->loopEnd <= src.size()) {
+    if (hasBuf && buf_->loopEnabled && buf_->loopEnd > buf_->loopStart && buf_->loopEnd <= srcL.size()) {
         if (playPos_ >= static_cast<double>(buf_->loopEnd)) {
             const double loopLen = static_cast<double>(buf_->loopEnd - buf_->loopStart);
             playPos_ = static_cast<double>(buf_->loopStart) + std::fmod(playPos_ - static_cast<double>(buf_->loopStart), loopLen);
         }
     }
 
-    const float levels = std::pow(2.0f, std::clamp(bitDepth, 2.0f, 16.0f) - 1.0f);
-    return std::round(std::clamp(raw, -1.0f, 1.0f) * levels) / levels;
+    // Full 32-bit float fidelity when bitDepth >= 15.5 (SoundLab / 16-bit studio samples); authentic retro crunch below 15.5 bits
+    if (bitDepth >= 15.5f) {
+        outL = std::clamp(rawL, -1.0f, 1.0f);
+        outR = std::clamp(rawR, -1.0f, 1.0f);
+        return;
+    }
+    const float levels = std::pow(2.0f, std::clamp(bitDepth, 2.0f, 15.0f) - 1.0f);
+    outL = std::round(std::clamp(rawL, -1.0f, 1.0f) * levels) / levels;
+    outR = std::round(std::clamp(rawR, -1.0f, 1.0f) * levels) / levels;
+}
+
+float LoFiSamplerSynth::process(float freqHz, int rootMidi, float bitDepth) {
+    float l = 0.0f, r = 0.0f;
+    processStereo(l, r, freqHz, rootMidi, bitDepth);
+    return 0.5f * (l + r);
 }
 
 } // namespace pw

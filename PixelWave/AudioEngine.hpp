@@ -10,6 +10,7 @@
 #include "NoiseGenerator.hpp"
 #include "Oscillator.hpp"
 #include "RobotVoiceSynth.hpp"
+#include "SoundLabEngine.hpp"
 #include "SynthParams.hpp"
 #include "TrackerModule.hpp"
 
@@ -101,6 +102,7 @@ public:
     void renderStereo(float* outInterleaved, size_t frames, bool loop);
 
     bool isActive() const { return active_; }
+    double sampleRate() const { return sampleRate_; }
     double positionSec() const { return envelope_.currentTimeSec(); }
     double durationSec() const { return envelope_.effective().totalDurationSec; }
 
@@ -215,6 +217,7 @@ public:
     int songSeqLength() const { return songSeqLength_.load(std::memory_order_relaxed); }
     int currentSongSeqStep() const { return songSeqCurrentStep_.load(std::memory_order_relaxed); }
     void setSongTrackConfig(int track, int engineMode, int instrumentIdx, int volumePct, bool muted);
+    void setSongTrackSample(int track, std::shared_ptr<const SamplerBuffer> buf);
     void getSongTrackConfig(int track, int& engineMode, int& instrumentIdx, int& volumePct, bool& muted) const;
     void setSongStepNote(int track, int step, int midiNote);
     int songStepNote(int track, int step) const;
@@ -234,6 +237,9 @@ public:
         if (ch < 0 || ch >= kMaxTrackerChannels) return 0.0f;
         return trackerChPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
     }
+    static SynthParams buildTrackerVoiceParams(const TrackerInstrument& ti, int midiNote, float vol01, float maxDurSec = 12.0f);
+    void auditionTrackerInstrument(int instIdx, int midiNote, float vol01 = -1.0f, float maxDurSec = 3.0f);
+    void stopTrackerAudition();
     static void renderTrackerSongOffline(const TrackerSong& song, std::vector<float>& outInterleaved, int sampleRate);
 
     // Master Studio Rack (4-Band EQ + Compressor + Tone Switch) & Custom Poly Note
@@ -249,7 +255,18 @@ public:
     };
     void setMasterRack(const MasterRackSettings& rack);
     float masterRackGainReductionDb() const { return masterGrDb_.load(std::memory_order_relaxed); }
-    void triggerCustomPolyNote(const SynthParams& params);
+    void triggerCustomPolyNote(const SynthParams& params, std::shared_ptr<const SamplerBuffer> customSample = nullptr);
+
+    // Sound Lab Modular Synthesis Engine (runs alongside Tracker without stopping it)
+    void setSoundLabPatch(const SoundLabPatch& patch);
+    void soundLabPlay(int midiNote = -1);
+    void soundLabStop();
+    void soundLabPause();
+    void soundLabSetLoop(bool loop);
+    bool isSoundLabPlaying() const { return slPlaying_.load(std::memory_order_relaxed); }
+    bool isSoundLabPaused() const { return slPaused_.load(std::memory_order_relaxed); }
+    bool isSoundLabLooping() const { return slLoop_.load(std::memory_order_relaxed); }
+    double soundLabPositionSec() const { return slPosSec_.load(std::memory_order_relaxed); }
 
     // Atomic telemetry read by UI thread
     bool isPlaying() const { return isPlaying_.load(std::memory_order_relaxed); }
@@ -340,7 +357,7 @@ private:
     uint32_t testToneRemaining_ = 0;
     double testTonePhase_ = 0.0;
 
-    void triggerPolyNote(const SynthParams& params);
+    void triggerPolyNote(const SynthParams& params, std::shared_ptr<const SamplerBuffer> customSample = nullptr);
 
     // 16-Step Sequencer state (lock-free atomic grid + audio-thread step timer)
     std::array<std::array<std::atomic<uint8_t>, 16>, 4> seqGrid_{};
@@ -360,6 +377,8 @@ private:
         std::array<std::atomic<int>, kSongMaxSteps> notes{};
     };
     std::array<SongTrackAtomic, kSongTracks> songTracks_{};
+    std::array<std::shared_ptr<const SamplerBuffer>, kSongTracks> songTrackSamples_{};
+    mutable std::mutex songSampleMutex_;
     std::array<int, kSongTracks> songLastOplNotes_{};
     std::atomic<bool> songSeqPlaying_{false};
     std::atomic<float> songSeqBpm_{120.0f};
@@ -408,6 +427,15 @@ private:
     std::mutex trackerMutex_;
     TrackerSong trackerSong_;
     TrackerEngineState trackerState_;
+    struct TrackerAuditionReq {
+        int instIdx = 1;
+        int midiNote = 60;
+        float vol01 = -1.0f;
+        float maxDurSec = 3.0f;
+        bool stopOnly = false;
+    };
+    SpscQueue<TrackerAuditionReq, 16> trackerAuditionQueue_;
+    std::unique_ptr<SynthVoice> trackerAuditionVoice_;
     std::atomic<bool> trackerPlaying_{false};
     std::atomic<bool> trackerLoopPattern_{false};
     std::atomic<int> trackerOrderAtomic_{0};
@@ -430,12 +458,32 @@ private:
     float compEnv_ = 0.0f;
     float gbPrevL_ = 0.0f, gbPrevR_ = 0.0f;
     std::atomic<float> masterGrDb_{0.0f};
-    SpscQueue<SynthParams, 16> customNoteQueue_;
+    struct CustomNoteReq {
+        SynthParams params{};
+        std::shared_ptr<const SamplerBuffer> sampleBuf;
+    };
+    SpscQueue<CustomNoteReq, 16> customNoteQueue_;
 
-    // MIDI playback & teaching state (audio thread)
+    // Sound Lab Engine IPC & State
+    enum class SoundLabCmdType : uint8_t { Play, Stop, Pause, Loop };
+    struct SoundLabCmd { SoundLabCmdType type = SoundLabCmdType::Stop; int arg = 0; };
+    SpscQueue<SoundLabCmd, 16> slCmdQueue_;
+    std::mutex slPatchMutex_;
+    SoundLabPatch slPendingPatch_;
+    std::atomic<bool> slPatchDirty_{false};
+    SoundLabEngine soundLab_;
+    std::vector<float> slScratch_;
+    std::atomic<bool> slPlaying_{false};
+    std::atomic<bool> slPaused_{false};
+    std::atomic<bool> slLoop_{false};
+    std::atomic<double> slPosSec_{0.0};
+
+    // MIDI playback & teaching state (audio thread; zero-leak shared_ptr handoff)
     AdLibSynth midiOpl_;
-    std::vector<std::unique_ptr<MidiSong>> loadedSongs_;
-    const MidiSong* activeMidiSong_ = nullptr;
+    std::mutex midiSongMutex_;
+    std::shared_ptr<const MidiSong> pendingMidiSong_;
+    std::shared_ptr<const MidiSong> activeMidiSong_;
+    std::vector<std::shared_ptr<const MidiSong>> retiredMidiSongs_;
     bool midiPlaying_ = false;
     bool midiPaused_ = false;
     MidiPlayMode midiMode_ = MidiPlayMode::AutoPlay;

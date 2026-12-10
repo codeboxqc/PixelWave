@@ -23,27 +23,29 @@ void FilterStage::process(
     float bitDepth,
     float sampleRateReductionHz
 ) {
-    // 1. Cytomic Zero-Delay Feedback SVF (Lowpass), unconditionally stable up to Nyquist
-    const double fc = std::clamp(static_cast<double>(cutoffHz), 20.0, sampleRate_ * 0.47);
-    const double res = std::clamp(static_cast<double>(resonancePct) * 0.01, 0.0, 1.0);
-    const double g = std::tan(kPi * fc / sampleRate_);
-    const double k = 2.0 - 1.92 * res; // Q ranges smoothly from 0.5 to 12.5
-    const double a1 = 1.0 / (1.0 + g * (g + k));
-    const double a2 = g * a1;
-    const double a3 = g * a2;
+    // 1. Cytomic Zero-Delay Feedback SVF (Lowpass); transparent bypass when wide open (>= 19.5 kHz, 0% res)
+    if (cutoffHz < 19500.0f || resonancePct > 0.5f) {
+        const double fc = std::clamp(static_cast<double>(cutoffHz), 20.0, sampleRate_ * 0.47);
+        const double res = std::clamp(static_cast<double>(resonancePct) * 0.01, 0.0, 1.0);
+        const double g = std::tan(kPi * fc / sampleRate_);
+        const double k = 2.0 - 1.92 * res; // Q ranges smoothly from 0.5 to 12.5
+        const double a1 = 1.0 / (1.0 + g * (g + k));
+        const double a2 = g * a1;
+        const double a3 = g * a2;
 
-    auto svfStep = [&](float x, double& ic1, double& ic2) -> float {
-        const double v3 = static_cast<double>(x) - ic2;
-        const double v1 = a1 * ic1 + a2 * v3;
-        const double v2 = ic2 + a2 * ic1 + a3 * v3;
-        // Soft state limiting guarantees bounded output under rapid modulation at 100% resonance
-        ic1 = std::tanh((2.0 * v1 - ic1) * 0.5) * 2.0;
-        ic2 = std::tanh((2.0 * v2 - ic2) * 0.5) * 2.0;
-        return static_cast<float>(v2);
-    };
+        auto svfStep = [&](float x, double& ic1, double& ic2) -> float {
+            const double v3 = static_cast<double>(x) - ic2;
+            const double v1 = a1 * ic1 + a2 * v3;
+            const double v2 = ic2 + a2 * ic1 + a3 * v3;
+            // Soft state limiting guarantees bounded output under rapid modulation at 100% resonance
+            ic1 = std::tanh((2.0 * v1 - ic1) * 0.5) * 2.0;
+            ic2 = std::tanh((2.0 * v2 - ic2) * 0.5) * 2.0;
+            return static_cast<float>(v2);
+        };
 
-    left = svfStep(left, ic1L_, ic2L_);
-    right = svfStep(right, ic1R_, ic2R_);
+        left = svfStep(left, ic1L_, ic2L_);
+        right = svfStep(right, ic1R_, ic2R_);
+    }
 
     // 2. Sample Rate Reduction (Sample-and-Hold Decimation)
     const double targetRate = std::clamp(static_cast<double>(sampleRateReductionHz), 100.0, sampleRate_);

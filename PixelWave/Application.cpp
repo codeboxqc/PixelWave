@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include "imgui_impl_dx11.h"
+#include "resource.h"
 #include <d3d11.h>
 #endif
 
@@ -155,6 +156,15 @@ bool Application::initialize() {
         glfwTerminate();
         return false;
     }
+
+#ifdef _WIN32
+    if (HWND hwnd = glfwGetWin32Window(window_)) {
+        if (HICON hIcon = LoadIconA(GetModuleHandleA(nullptr), MAKEINTRESOURCEA(IDI_ICON1))) {
+            SendMessageA(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hIcon));
+            SendMessageA(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hIcon));
+        }
+    }
+#endif
 
     glfwSetWindowSizeLimits(window_, 1024, 680, GLFW_DONT_CARE, GLFW_DONT_CARE);
     if (!useDx11_) {

@@ -11,6 +11,7 @@ public:
     PresetManager();
 
     void loadBuiltInPresets();
+    void reloadCustomInstruments();
     bool loadUserPresets(const std::string& filePath, std::string* errOut = nullptr);
     bool saveUserPresets(const std::string& filePath, std::string* errOut = nullptr) const;
     bool exportDefaultPresetsJson(const std::string& filePath) const;

@@ -403,7 +403,6 @@ struct SynthParams {
     }
 
     void clampAll() {
-        const auto& table = getParamMetaTable();
         for (int i = 0; i < kParamCount; ++i) {
             set(static_cast<ParamId>(i), values[static_cast<size_t>(i)]);
         }
@@ -466,6 +465,11 @@ struct Preset {
     bool builtIn = false;
     bool favorite = false;
     SynthParams params;
+    std::string customSamplePath;
+    bool customSampleLoop = false;
+    uint32_t customSampleLoopStart = 0;
+    uint32_t customSampleLoopEnd = 0;
+    int customSampleOrigRate = 48000;
 };
 
 struct ProjectData {

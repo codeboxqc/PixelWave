@@ -1,9 +1,15 @@
 #include "ProjectManager.hpp"
+#include "AudioExporter.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace pw {
 
@@ -360,6 +366,151 @@ bool ProjectManager::loadProject(const std::string& filePath, ProjectData& outPr
         if (errOut) *errOut = std::string("Project load failed: ") + e.what();
         return false;
     }
+}
+
+static std::string getExeSubdirImpl(const char* sub) {
+    std::filesystem::path dir;
+#ifdef _WIN32
+    char exePath[MAX_PATH] = "";
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+        dir = std::filesystem::path(exePath).parent_path() / sub;
+    }
+#endif
+    if (dir.empty()) {
+        dir = std::filesystem::current_path() / sub;
+    }
+    return dir.string();
+}
+
+std::string ProjectManager::getExeInstrumentDir() { return getExeSubdirImpl("instrument"); }
+std::string ProjectManager::getExeWavDir() { return getExeSubdirImpl("wav"); }
+std::string ProjectManager::getExeRecDir() { return getExeSubdirImpl("rec"); }
+
+bool ProjectManager::saveCustomInstrument(const std::string& name, const SynthParams& params, std::string* errOut, std::shared_ptr<const SamplerBuffer> sampleBuf) {
+    try {
+        const std::string cleanName = name.empty() ? "Custom Instrument" : name;
+        std::string slug;
+        slug.reserve(cleanName.size());
+        for (unsigned char c : cleanName) {
+            if (std::isalnum(c) || c == '_' || c == '-') slug.push_back(static_cast<char>(c));
+            else if (c == ' ') slug.push_back('_');
+        }
+        if (slug.empty()) slug = "custom_instrument";
+
+        const std::filesystem::path dir(getExeInstrumentDir());
+        std::filesystem::create_directories(dir);
+        const std::filesystem::path file = dir / (slug + ".pwinst.json");
+        return saveCustomInstrumentToPath(file.string(), cleanName, params, errOut, std::move(sampleBuf));
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = e.what();
+        return false;
+    }
+}
+
+bool ProjectManager::saveCustomInstrumentToPath(const std::string& filePath, const std::string& displayName, const SynthParams& params, std::string* errOut, std::shared_ptr<const SamplerBuffer> sampleBuf) {
+    try {
+        const std::filesystem::path p(filePath);
+        if (p.has_parent_path()) {
+            std::filesystem::create_directories(p.parent_path());
+        }
+        json root;
+        root["application"] = "PixelWave Studio";
+        root["type"] = "custom_instrument";
+        root["name"] = displayName.empty() ? p.stem().string() : displayName;
+        root["synth"] = paramsToJson(params);
+
+        if (sampleBuf && !sampleBuf->monoSamples.empty()) {
+            std::string baseName = p.filename().string();
+            const std::string ext = ".pwinst.json";
+            if (baseName.size() > ext.size() && baseName.compare(baseName.size() - ext.size(), ext.size(), ext) == 0) {
+                baseName.resize(baseName.size() - ext.size());
+            } else {
+                baseName = p.stem().string();
+            }
+            const std::string wavName = baseName + ".wav";
+            const std::filesystem::path wavPath = p.parent_path() / wavName;
+            std::string wavErr;
+            bool wavOk = false;
+            if (sampleBuf->rightSamples.size() == sampleBuf->monoSamples.size()) {
+                std::vector<float> interleaved(sampleBuf->monoSamples.size() * 2u);
+                for (size_t i = 0; i < sampleBuf->monoSamples.size(); ++i) {
+                    interleaved[i * 2u] = sampleBuf->monoSamples[i];
+                    interleaved[i * 2u + 1u] = sampleBuf->rightSamples[i];
+                }
+                wavOk = AudioExporter::writeWavFile(wavPath.string(), interleaved, std::max(8000, sampleBuf->sampleRate), 2, WavBitDepth::PCM16, wavErr);
+            } else {
+                wavOk = AudioExporter::writeWavFile(wavPath.string(), sampleBuf->monoSamples, std::max(8000, sampleBuf->sampleRate), 1, WavBitDepth::PCM16, wavErr);
+            }
+            if (wavOk) {
+                root["samplerWav"] = wavName;
+                root["samplerLoop"] = sampleBuf->loopEnabled;
+                root["samplerLoopStart"] = sampleBuf->loopStart;
+                root["samplerLoopEnd"] = sampleBuf->loopEnd;
+                root["samplerOrigRate"] = std::max(8000, sampleBuf->sampleRate);
+            }
+        }
+
+        std::ofstream ofs(p);
+        if (!ofs) {
+            if (errOut) *errOut = "Cannot write instrument file: " + p.string();
+            return false;
+        }
+        ofs << root.dump(2);
+        return ofs.good();
+    } catch (const std::exception& e) {
+        if (errOut) *errOut = e.what();
+        return false;
+    }
+}
+
+std::vector<Preset> ProjectManager::loadCustomInstrumentsFromDir() {
+    std::vector<Preset> out;
+    std::error_code ec;
+    const std::filesystem::path dir(getExeInstrumentDir());
+    if (!std::filesystem::exists(dir, ec)) return out;
+
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string fn = entry.path().filename().string();
+        if (fn.size() > 12 && fn.compare(fn.size() - 12, 12, ".pwinst.json") == 0) {
+            files.push_back(entry.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+
+    for (const auto& f : files) {
+        try {
+            std::ifstream ifs(f);
+            if (!ifs) continue;
+            json root = json::parse(ifs);
+            if (!root.is_object() || !root.contains("synth")) continue;
+            Preset p;
+            p.id = "cinst_" + f.stem().string();
+            p.name = root.value("name", f.stem().string());
+            p.category = "Custom Instruments";
+            p.builtIn = false;
+            p.favorite = false;
+            if (paramsFromJson(root["synth"], p.params, nullptr)) {
+                if (root.contains("samplerWav") && root["samplerWav"].is_string()) {
+                    const std::string wavRel = root["samplerWav"].get<std::string>();
+                    if (!wavRel.empty()) {
+                        const std::filesystem::path wavPath = f.parent_path() / wavRel;
+                        if (std::filesystem::exists(wavPath, ec)) {
+                            p.customSamplePath = wavPath.string();
+                            p.customSampleLoop = root.value("samplerLoop", false);
+                            p.customSampleLoopStart = root.value("samplerLoopStart", 0u);
+                            p.customSampleLoopEnd = root.value("samplerLoopEnd", 0u);
+                            p.customSampleOrigRate = root.value("samplerOrigRate", 48000);
+                        }
+                    }
+                }
+                out.push_back(std::move(p));
+            }
+        } catch (...) {
+        }
+    }
+    return out;
 }
 
 } // namespace pw

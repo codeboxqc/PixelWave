@@ -123,8 +123,9 @@ bool saveTrackerPwtrk(const std::string& path, const TrackerSong& song, std::str
 // Exports standard ProTracker .MOD (4ch or 8ch)
 bool exportTrackerMod(const std::string& path, const TrackerSong& song, std::string& errOut);
 
-// Bidirectional MIDI <-> Tracker converters
+// Bidirectional MIDI <-> Tracker converters & .MID export
 bool convertMidiToTracker(const MidiSong& midi, TrackerSong& outSong);
 bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi);
+bool exportTrackerMid(const std::string& path, const TrackerSong& song, std::string& errOut);
 
 } // namespace pw

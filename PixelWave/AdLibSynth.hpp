@@ -40,6 +40,7 @@ public:
     void setSampleRate(double sampleRate);
     void reset();
     void trigger(int patchIndex, float freqHz);
+    void triggerCustom(const Opl2Patch& patch, float freqHz);
     void setFrequency(float freqHz);
     void releaseKey();
 

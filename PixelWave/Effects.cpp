@@ -13,20 +13,28 @@ EffectsChain::EffectsChain() {
 void EffectsChain::reset() {
     crushPhase_ = 0.0;
     crushHeldL_ = crushHeldR_ = 0.0f;
-    std::fill(delayL_.begin(), delayL_.end(), 0.0f);
-    std::fill(delayR_.begin(), delayR_.end(), 0.0f);
+    if (delayDirty_) {
+        std::fill(delayL_.begin(), delayL_.end(), 0.0f);
+        std::fill(delayR_.begin(), delayR_.end(), 0.0f);
+        delayDirty_ = false;
+    }
     delayWriteIdx_ = 0;
     delayLpL_ = delayLpR_ = 0.0f;
-    for (auto& c : combsL_) c.clear();
-    for (auto& c : combsR_) c.clear();
-    for (auto& a : allpassL_) a.clear();
-    for (auto& a : allpassR_) a.clear();
+    if (reverbDirty_) {
+        for (auto& c : combsL_) c.clear();
+        for (auto& c : combsR_) c.clear();
+        for (auto& a : allpassL_) a.clear();
+        for (auto& a : allpassR_) a.clear();
+        reverbDirty_ = false;
+    }
     envFollower_ = 0.0f;
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
 }
 
 void EffectsChain::setSampleRate(double sampleRate) {
     sampleRate_ = std::max(8000.0, sampleRate);
+    compAtk_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.004 * sampleRate_)));
+    compRel_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.080 * sampleRate_)));
     delaySamplesL_ = std::clamp<size_t>(static_cast<size_t>(sampleRate_ * 0.180), 64, kMaxDelaySamples - 2);
     delaySamplesR_ = std::clamp<size_t>(static_cast<size_t>(sampleRate_ * 0.240), 64, kMaxDelaySamples - 2);
 
@@ -98,28 +106,34 @@ void EffectsChain::process(
         right = right * (1.0f - crush) + crushHeldR_ * crush;
     }
 
-    // 4. Stereo Ping-Pong Feedback Delay (always ticked for smooth tails when automated)
+    // 4. Stereo Ping-Pong Feedback Delay (skip buffer writes when completely dry & clean)
     const float delayMix = std::clamp(delayMixPct * 0.01f, 0.0f, 1.0f);
-    const size_t readL = (delayWriteIdx_ + kMaxDelaySamples - delaySamplesL_) & kDelayMask;
-    const size_t readR = (delayWriteIdx_ + kMaxDelaySamples - delaySamplesR_) & kDelayMask;
-    const float tapL = delayL_[readL];
-    const float tapR = delayR_[readR];
+    if (delayMix > 1e-4f || delayDirty_) {
+        const size_t readL = (delayWriteIdx_ + kMaxDelaySamples - delaySamplesL_) & kDelayMask;
+        const size_t readR = (delayWriteIdx_ + kMaxDelaySamples - delaySamplesR_) & kDelayMask;
+        const float tapL = delayL_[readL];
+        const float tapR = delayR_[readR];
 
-    delayLpL_ += 0.35f * (tapL - delayLpL_);
-    delayLpR_ += 0.35f * (tapR - delayLpR_);
-    const float fb = 0.38f * (delayMix > 1e-4f ? 1.0f : 0.0f);
-    delayL_[delayWriteIdx_] = left + delayLpR_ * fb;
-    delayR_[delayWriteIdx_] = right + delayLpL_ * fb;
-    delayWriteIdx_ = (delayWriteIdx_ + 1) & kDelayMask;
+        delayLpL_ += 0.35f * (tapL - delayLpL_);
+        delayLpR_ += 0.35f * (tapR - delayLpR_);
+        if (std::abs(delayLpL_) < 1e-18f) delayLpL_ = 0.0f;
+        if (std::abs(delayLpR_) < 1e-18f) delayLpR_ = 0.0f;
+        const float fb = (delayMix > 1e-4f) ? 0.38f : 0.0f;
+        delayL_[delayWriteIdx_] = left + delayLpR_ * fb;
+        delayR_[delayWriteIdx_] = right + delayLpL_ * fb;
+        delayWriteIdx_ = (delayWriteIdx_ + 1) & kDelayMask;
+        delayDirty_ = true;
 
-    if (delayMix > 1e-4f) {
-        left = left * (1.0f - 0.5f * delayMix) + tapL * delayMix * 0.75f;
-        right = right * (1.0f - 0.5f * delayMix) + tapR * delayMix * 0.75f;
+        if (delayMix > 1e-4f) {
+            left = left * (1.0f - 0.5f * delayMix) + tapL * delayMix * 0.75f;
+            right = right * (1.0f - 0.5f * delayMix) + tapR * delayMix * 0.75f;
+        }
     }
 
     // 5. Stereo Schroeder/Freeverb Reverb
     const float revMix = std::clamp(reverbMixPct * 0.01f, 0.0f, 1.0f);
     if (revMix > 1e-4f) {
+        reverbDirty_ = true;
         const float monoIn = (left + right) * 0.015f;
         float outL = 0.0f;
         float outR = 0.0f;
@@ -139,27 +153,29 @@ void EffectsChain::process(
 
     // 6. Stereo Width (Mid/Side matrix, 0% = Mono, 100% = Natural, 200% = Wide)
     const float width = std::clamp(stereoWidthPct * 0.01f, 0.0f, 2.0f);
-    const float mid = 0.5f * (left + right);
-    const float side = 0.5f * (left - right) * width;
-    left = mid + side;
-    right = mid - side;
+    if (std::abs(width - 1.0f) > 1e-4f) {
+        const float mid = 0.5f * (left + right);
+        const float side = 0.5f * (left - right) * width;
+        left = mid + side;
+        right = mid - side;
+    }
 
     // 7. Constant-Power Stereo Pan (-100% Left to +100% Right)
-    const double panNorm = std::clamp(static_cast<double>(panPct) * 0.01, -1.0, 1.0);
-    const double angle = (panNorm + 1.0) * 0.25 * kPi; // 0 .. pi/2
-    // Scale by sqrt(2) so center pan (0%) preserves unity 0 dB gain
-    const float panGainL = static_cast<float>(std::cos(angle) * 1.41421356);
-    const float panGainR = static_cast<float>(std::sin(angle) * 1.41421356);
-    left *= panGainL;
-    right *= panGainR;
+    if (std::abs(panPct) > 1e-3f) {
+        const double panNorm = std::clamp(static_cast<double>(panPct) * 0.01, -1.0, 1.0);
+        const double angle = (panNorm + 1.0) * 0.25 * kPi; // 0 .. pi/2
+        const float panGainL = static_cast<float>(std::cos(angle) * 1.41421356);
+        const float panGainR = static_cast<float>(std::sin(angle) * 1.41421356);
+        left *= panGainL;
+        right *= panGainR;
+    }
 
     // 8. Master Dynamics (Soft-knee compressor + makeup gain)
     const float dyn = std::clamp(masterDynamicsPct * 0.01f, 0.0f, 1.0f);
     if (dyn > 1e-4f) {
         const float peakIn = std::max(std::abs(left), std::abs(right));
-        const float atk = static_cast<float>(1.0 - std::exp(-1.0 / (0.004 * sampleRate_)));
-        const float rel = static_cast<float>(1.0 - std::exp(-1.0 / (0.080 * sampleRate_)));
-        envFollower_ += (peakIn > envFollower_ ? atk : rel) * (peakIn - envFollower_);
+        envFollower_ += (peakIn > envFollower_ ? compAtk_ : compRel_) * (peakIn - envFollower_);
+        if (envFollower_ < 1e-18f) envFollower_ = 0.0f;
 
         const float threshold = 0.80f - 0.55f * dyn; // 0.80 down to 0.25
         const float ratio = 1.0f + 5.0f * dyn;       // 1:1 up to 6:1
@@ -175,12 +191,14 @@ void EffectsChain::process(
     }
 
     // 9. Output Gain (-24 dB to +12 dB)
-    const float gainLin = std::pow(10.0f, std::clamp(outputGainDb, -24.0f, 12.0f) / 20.0f);
-    left *= gainLin;
-    right *= gainLin;
+    if (std::abs(outputGainDb) > 1e-3f) {
+        const float gainLin = std::pow(10.0f, std::clamp(outputGainDb, -24.0f, 12.0f) / 20.0f);
+        left *= gainLin;
+        right *= gainLin;
+    }
 
-    // 10. Stereo DC Blocker (removes residual DC offset from distortion/modulation)
-    constexpr float kDcR = 0.995f;
+    // 10. Sub-sonic Stereo DC Blocker (~6 Hz corner; transparent across full 20Hz..20kHz band)
+    constexpr float kDcR = 0.9992f;
     const float outDcL = left - dcInL_ + kDcR * dcOutL_;
     dcInL_ = left;
     dcOutL_ = outDcL;

@@ -933,6 +933,20 @@ void PresetManager::loadBuiltInPresets() {
         p.params.set(ParamId::Frequency, 261.63f); p.params.set(ParamId::SoundDuration, 0.50f);
         p.params.clampAll(); presets_.push_back(std::move(p));
     }
+    reloadCustomInstruments();
+}
+
+void PresetManager::reloadCustomInstruments() {
+    presets_.erase(
+        std::remove_if(presets_.begin(), presets_.end(), [](const Preset& p) {
+            return p.category == "Custom Instruments";
+        }),
+        presets_.end()
+    );
+    auto loaded = ProjectManager::loadCustomInstrumentsFromDir();
+    for (auto& ci : loaded) {
+        presets_.push_back(std::move(ci));
+    }
 }
 
 std::vector<std::string> PresetManager::categories() const {
@@ -943,7 +957,7 @@ std::vector<std::string> PresetManager::categories() const {
         "Wavetable", "Lo-Fi Sampler",
         "UI & Menu", "Percussion", "Chiptune Leads",
         "Chiptune Bass", "Ambient & Pads", "Horror & Boss",
-        "Misc", "User"
+        "Misc", "Custom Instruments", "User"
     };
 }
 

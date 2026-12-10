@@ -232,6 +232,8 @@ bool loadModBytes(const std::vector<uint8_t>& buf, TrackerSong& song, std::strin
             auto sb = std::make_shared<SamplerBuffer>();
             sb->sampleRate = 16726; // Matches modPeriodToTrackerNote (period 214 = MIDI 60)
             sb->fileName = ti.name;
+sb->rootMidi = ti.sampleRootMidi;
+sb->nativeBits = ti.sampleBits;
             sb->monoSamples.resize(avail);
             for (size_t s = 0; s < avail; ++s) {
                 sb->monoSamples[s] = static_cast<float>(static_cast<int8_t>(buf[off + s])) / 128.0f;
@@ -248,7 +250,9 @@ bool loadModBytes(const std::vector<uint8_t>& buf, TrackerSong& song, std::strin
             ti.sustainLvl = 1.0f;
             ti.releaseSec = 0.04f;
         } else {
-            ti.engine = SynthEngineMode::Chiptune;
+            ti.engine = SynthEngineMode::LoFiSampler;
+            ti.sampleBuf.reset();
+            if (smpMeta[i].name.empty()) ti.name = "Empty " + std::to_string(i);
         }
     }
     return true;
@@ -336,6 +340,8 @@ bool loadS3mBytes(const std::vector<uint8_t>& buf, TrackerSong& song, std::strin
                 auto sb = std::make_shared<SamplerBuffer>();
                 sb->sampleRate = static_cast<int>(c2spd);
                 sb->fileName = ti.name;
+sb->rootMidi = ti.sampleRootMidi;
+sb->nativeBits = ti.sampleBits;
                 const size_t maxSamples = std::min<size_t>(length, (buf.size() - dataOff) / (is16 ? 2u : 1u));
                 sb->monoSamples.resize(maxSamples);
                 for (size_t s = 0; s < maxSamples; ++s) {
@@ -554,6 +560,8 @@ bool loadXmBytes(const std::vector<uint8_t>& buf, TrackerSong& song, std::string
                     auto sb = std::make_shared<SamplerBuffer>();
                     sb->sampleRate = 8363;
                     sb->fileName = ti.name;
+sb->rootMidi = ti.sampleRootMidi;
+sb->nativeBits = ti.sampleBits;
                     if (is16) {
                         const size_t cnt = avail / 2;
                         sb->monoSamples.resize(cnt);
@@ -657,6 +665,8 @@ bool loadItBytes(const std::vector<uint8_t>& buf, TrackerSong& song, std::string
             auto sb = std::make_shared<SamplerBuffer>();
             sb->sampleRate = static_cast<int>(c5spd);
             sb->fileName = ti.name;
+sb->rootMidi = ti.sampleRootMidi;
+sb->nativeBits = ti.sampleBits;
             const size_t cnt = std::min<size_t>(len, (buf.size() - dataOff) / (is16 ? 2u : 1u));
             sb->monoSamples.resize(cnt);
             for (size_t s = 0; s < cnt; ++s) {
@@ -935,6 +945,8 @@ bool loadTrackerFile(const std::string& path, TrackerSong& outSong, std::string&
                         if (raw.size() >= sizeof(int16_t)) {
                             auto sb = std::make_shared<SamplerBuffer>();
                             sb->fileName = ti.name;
+sb->rootMidi = ti.sampleRootMidi;
+sb->nativeBits = ti.sampleBits;
                             sb->sampleRate = ij.value("sampleRate", 8363);
                             const size_t cnt = raw.size() / sizeof(int16_t);
                             sb->monoSamples.resize(cnt);
@@ -1146,7 +1158,7 @@ bool convertMidiToTracker(const MidiSong& midi, TrackerSong& outSong) {
 
     const int totalRows = std::max(kRowsPerPat, static_cast<int>(std::ceil(midi.durationSec * kRowsPerSec)) + 4);
     const int numPats = std::min(128, (totalRows + kRowsPerPat - 1) / kRowsPerPat);
-    outSong.numChannels = 12;
+    outSong.numChannels = kMaxTrackerChannels; // Full 16 channels to avoid chord drops
     outSong.patterns.resize(static_cast<size_t>(numPats));
     for (auto& pat : outSong.patterns) pat.resize(kRowsPerPat, outSong.numChannels);
     outSong.orderList.clear();
@@ -1154,21 +1166,29 @@ bool convertMidiToTracker(const MidiSong& midi, TrackerSong& outSong) {
 
     // Track per-MIDI-channel program -> instrument slot (1..32)
     std::array<int, 16> chProgram{};
-    std::array<int, 129> progToSlot{};
+    std::array<int, 134> progToSlot{};
     progToSlot.fill(0);
     int nextSlot = 1;
 
-    auto getSlotFor = [&](uint8_t midiCh, uint8_t prog) -> int {
-        const int key = (midiCh == 9) ? 128 : static_cast<int>(prog & 0x7F);
+    auto gmDrumToAdLibPatch = [](uint8_t note) -> int {
+        if (note == 35 || note == 36) return 128; // Bass Drum
+        if (note == 38 || note == 40) return 129; // Snare Drum
+        if (note == 41 || note == 43 || note == 45 || note == 47 || note == 48 || note == 50) return 130; // Tom
+        if (note == 49 || note == 51 || note == 52 || note == 55 || note == 57 || note == 59) return 131; // Cymbal
+        return 132; // Hi-Hat / Misc Perc
+    };
+
+    auto getSlotFor = [&](uint8_t midiCh, uint8_t prog, uint8_t note) -> int {
+        const int key = (midiCh == 9) ? gmDrumToAdLibPatch(note) : static_cast<int>(prog & 0x7F);
         if (progToSlot[static_cast<size_t>(key)] > 0) return progToSlot[static_cast<size_t>(key)];
         if (nextSlot > kMaxTrackerInstruments) return 1;
         const int slot = nextSlot++;
         progToSlot[static_cast<size_t>(key)] = slot;
         auto& ti = outSong.instruments[static_cast<size_t>(slot)];
         ti.engine = SynthEngineMode::AdLibOPL2;
-        ti.subPatch = (midiCh == 9) ? 128 : std::clamp<int>(prog, 0, kAdLibPatchCount - 1);
+        ti.subPatch = std::clamp(key, 0, kAdLibPatchCount - 1);
         ti.name = getAdLibPatch(ti.subPatch).name;
-        ti.defaultVolume = 0.90f;
+        ti.defaultVolume = 0.92f;
         return slot;
     };
 
@@ -1207,7 +1227,7 @@ bool convertMidiToTracker(const MidiSong& midi, TrackerSong& outSong) {
             voices[static_cast<size_t>(chosenCh)] = {true, ev.channel, ev.data1};
             auto& cell = pat.at(row, chosenCh);
             cell.note = midiToTrackerNote(ev.data1);
-            cell.inst = static_cast<uint8_t>(getSlotFor(ev.channel, static_cast<uint8_t>(chProgram[ev.channel & 0x0F])));
+            cell.inst = static_cast<uint8_t>(getSlotFor(ev.channel, static_cast<uint8_t>(chProgram[ev.channel & 0x0F]), ev.data1));
             cell.vol = static_cast<uint8_t>(std::clamp(static_cast<int>(ev.data2) * 64 / 127, 1, 64));
         } else if (ev.type == 0x80 || (ev.type == 0x90 && ev.data2 == 0)) {
             for (int c = 0; c < outSong.numChannels; ++c) {
@@ -1215,8 +1235,14 @@ bool convertMidiToTracker(const MidiSong& midi, TrackerSong& outSong) {
                     voices[static_cast<size_t>(c)].midiCh == ev.channel &&
                     voices[static_cast<size_t>(c)].note == ev.data1) {
                     voices[static_cast<size_t>(c)].used = false;
-                    if (pat.at(row, c).note == kTrackerNoteNone) {
-                        pat.at(row, c).note = kTrackerNoteOff;
+                    int offRow = row;
+                    int offPat = patIdx;
+                    if (outSong.patterns[static_cast<size_t>(offPat)].at(offRow, c).note != kTrackerNoteNone) {
+                        ++offRow;
+                        if (offRow >= kRowsPerPat) { offRow = 0; ++offPat; }
+                    }
+                    if (offPat < numPats && outSong.patterns[static_cast<size_t>(offPat)].at(offRow, c).note == kTrackerNoteNone) {
+                        outSong.patterns[static_cast<size_t>(offPat)].at(offRow, c).note = kTrackerNoteOff;
                     }
                     break;
                 }
@@ -1238,23 +1264,67 @@ bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi) {
 
     std::array<int, kMaxTrackerChannels> activeNotes{};
     activeNotes.fill(-1);
+    std::array<uint8_t, kMaxTrackerChannels> activeCh{};
+    activeCh.fill(0);
     std::array<int, kMaxTrackerChannels> chInst{};
     chInst.fill(1);
     std::array<int, kMaxTrackerChannels> chProgSent{};
     chProgSent.fill(-1);
 
-    auto mapInstToGmProgram = [&](const TrackerInstrument& ti) -> int {
+    auto mapInstToGm = [&](const TrackerInstrument& ti, int& outProg, bool& outIsDrum, int& outDrumNote) {
+        outIsDrum = false;
+        outDrumNote = 36;
+        std::string low;
+        for (unsigned char ch : ti.name) low.push_back(static_cast<char>(std::tolower(ch)));
+        auto has = [&](const char* w) { return low.find(w) != std::string::npos; };
+
+        if (ti.engine == SynthEngineMode::AdLibOPL2) {
+            if (ti.subPatch >= 128) {
+                outIsDrum = true;
+                static constexpr int kAdlDrumNotes[5] = {36, 38, 45, 49, 42};
+                outDrumNote = kAdlDrumNotes[std::clamp(ti.subPatch - 128, 0, 4)];
+                outProg = 0;
+                return;
+            }
+            outProg = std::clamp(ti.subPatch, 0, 127);
+            return;
+        }
+        if (ti.engine == SynthEngineMode::GenesisYM2612) {
+            static constexpr int kYmToGm[16] = {36, 62, 4, 81, 98, 16, 30, 89, 38, 6, 48, 114, 12, 52, 45, 38};
+            const int idx = std::clamp(ti.subPatch, 0, 15);
+            if (idx >= 14) { outIsDrum = true; outDrumNote = kYmToGm[idx]; outProg = 0; return; }
+            outProg = kYmToGm[idx];
+            return;
+        }
+        if (ti.engine == SynthEngineMode::LoFiSampler) {
+            if (has("kick") || has("bd") || has("bassdr")) { outIsDrum = true; outDrumNote = 36; outProg = 0; return; }
+            if (has("snare") || has("sd")) { outIsDrum = true; outDrumNote = 38; outProg = 0; return; }
+            if (has("hat") || has("hh")) { outIsDrum = true; outDrumNote = 42; outProg = 0; return; }
+            if (has("cym") || has("crash") || has("ride")) { outIsDrum = true; outDrumNote = 49; outProg = 0; return; }
+            if (has("tom")) { outIsDrum = true; outDrumNote = 45; outProg = 0; return; }
+            if (has("clap") || has("perc")) { outIsDrum = true; outDrumNote = 39; outProg = 0; return; }
+            if (has("slap")) { outProg = 36; return; }
+            if (has("bass")) { outProg = 38; return; }
+            if (has("guit") || has("gtr")) { outProg = 29; return; }
+            if (has("str")) { outProg = 48; return; }
+            if (has("brass") || has("horn")) { outProg = 62; return; }
+            if (has("organ")) { outProg = 16; return; }
+            if (has("piano") || has("ep")) { outProg = 4; return; }
+            if (has("flute")) { outProg = 73; return; }
+            if (has("bell") || has("chime")) { outProg = 14; return; }
+            if (has("pad") || has("choir") || has("vox")) { outProg = 89; return; }
+            if (has("arp") || has("chord") || has("saw") || has("lead") || has("syn")) { outProg = 81; return; }
+            outProg = 80;
+            return;
+        }
         switch (ti.engine) {
-            case SynthEngineMode::AdLibOPL2: return std::clamp(ti.subPatch, 0, 127);
-            case SynthEngineMode::GenesisYM2612: return 62;
-            case SynthEngineMode::C64SID: return 81;
-            case SynthEngineMode::KarplusString: return 24;
-            case SynthEngineMode::WavetableMorph: return 89;
+            case SynthEngineMode::C64SID:         outProg = 81; break;
+            case SynthEngineMode::KarplusString:  outProg = 24; break;
+            case SynthEngineMode::WavetableMorph: outProg = 89; break;
             case SynthEngineMode::SamTTS:
-            case SynthEngineMode::RobotVoice: return 54;
-            case SynthEngineMode::LoFiSampler: return 0;
+            case SynthEngineMode::RobotVoice:     outProg = 54; break;
             case SynthEngineMode::Chiptune:
-            default: return 80;
+            default:                              outProg = 80; break;
         }
     };
 
@@ -1266,7 +1336,8 @@ bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi) {
         for (int r = 0; r < pat.rows && !breakPat; ++r) {
             for (int c = 0; c < song.numChannels && c < pat.channels && c < 16; ++c) {
                 const auto& cell = pat.at(r, c);
-                const uint8_t midiCh = static_cast<uint8_t>(c & 0x0F);
+                // Keep channel 9 (0-based) reserved for GM drums
+                const uint8_t midiCh = (c >= 9) ? static_cast<uint8_t>((c + 1) & 0x0F) : static_cast<uint8_t>(c);
 
                 if (cell.inst >= 1 && cell.inst <= kMaxTrackerInstruments) {
                     chInst[static_cast<size_t>(c)] = cell.inst;
@@ -1280,15 +1351,19 @@ bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi) {
 
                 if (cell.note == kTrackerNoteOff || (cell.note >= 1 && cell.note <= 96)) {
                     if (activeNotes[static_cast<size_t>(c)] >= 0) {
-                        outMidi.events.push_back(MidiEvent{timeSec, 0x80, midiCh, static_cast<uint8_t>(activeNotes[static_cast<size_t>(c)]), 0});
+                        outMidi.events.push_back(MidiEvent{timeSec, 0x80, activeCh[static_cast<size_t>(c)], static_cast<uint8_t>(activeNotes[static_cast<size_t>(c)]), 0});
                         activeNotes[static_cast<size_t>(c)] = -1;
                     }
                 }
                 if (cell.note >= 1 && cell.note <= 96) {
-                    const int midi = std::clamp(trackerNoteToMidi(cell.note), 0, 127);
+                    int midi = std::clamp(trackerNoteToMidi(cell.note), 24, 108);
                     const auto& ti = song.instruments[static_cast<size_t>(std::clamp(chInst[static_cast<size_t>(c)], 1, kMaxTrackerInstruments))];
-                    const int prog = mapInstToGmProgram(ti);
-                    const uint8_t targetCh = (ti.engine == SynthEngineMode::AdLibOPL2 && ti.subPatch >= 128) ? 9 : midiCh;
+                    int prog = 80;
+                    bool isDrum = false;
+                    int drumNote = 36;
+                    mapInstToGm(ti, prog, isDrum, drumNote);
+                    const uint8_t targetCh = isDrum ? 9 : midiCh;
+                    if (isDrum) midi = drumNote;
                     if (targetCh != 9 && chProgSent[static_cast<size_t>(c)] != prog) {
                         outMidi.events.push_back(MidiEvent{timeSec, 0xC0, targetCh, static_cast<uint8_t>(prog), 0});
                         chProgSent[static_cast<size_t>(c)] = prog;
@@ -1296,6 +1371,7 @@ bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi) {
                     const uint8_t vel = (cell.vol <= 64) ? static_cast<uint8_t>(std::clamp(cell.vol * 127 / 64, 1, 127)) : 100;
                     outMidi.events.push_back(MidiEvent{timeSec, 0x90, targetCh, static_cast<uint8_t>(midi), vel});
                     activeNotes[static_cast<size_t>(c)] = midi;
+                    activeCh[static_cast<size_t>(c)] = targetCh;
                 }
             }
             const double rowSec = (2.5 * static_cast<double>(speed)) / static_cast<double>(std::max(32, bpm));
@@ -1305,11 +1381,65 @@ bool convertTrackerToMidi(const TrackerSong& song, MidiSong& outMidi) {
 
     for (int c = 0; c < song.numChannels && c < 16; ++c) {
         if (activeNotes[static_cast<size_t>(c)] >= 0) {
-            outMidi.events.push_back(MidiEvent{timeSec, 0x80, static_cast<uint8_t>(c & 0x0F), static_cast<uint8_t>(activeNotes[static_cast<size_t>(c)]), 0});
+            outMidi.events.push_back(MidiEvent{timeSec, 0x80, activeCh[static_cast<size_t>(c)], static_cast<uint8_t>(activeNotes[static_cast<size_t>(c)]), 0});
         }
     }
+    std::stable_sort(outMidi.events.begin(), outMidi.events.end(), [](const MidiEvent& a, const MidiEvent& b) {
+        return a.timeSec < b.timeSec;
+    });
     outMidi.durationSec = timeSec;
     return !outMidi.events.empty();
+}
+
+bool exportTrackerMid(const std::string& path, const TrackerSong& song, std::string& errOut) {
+    MidiSong midi;
+    if (!convertTrackerToMidi(song, midi)) {
+        errOut = "Tracker song has no notes to export to MIDI.";
+        return false;
+    }
+    std::vector<uint8_t> trk;
+    auto pushVlq = [&](uint32_t v) {
+        uint8_t buf[5]{};
+        int n = 0;
+        buf[n++] = static_cast<uint8_t>(v & 0x7Fu);
+        while (v >>= 7) buf[n++] = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
+        for (int i = n - 1; i >= 0; --i) trk.push_back(buf[i]);
+    };
+    // Tempo meta event: 500000 us/quarter = 120 BPM (960 ticks/sec @ 480 PPQ)
+    pushVlq(0);
+    trk.push_back(0xFF); trk.push_back(0x51); trk.push_back(0x03);
+    trk.push_back(0x07); trk.push_back(0xA1); trk.push_back(0x20);
+
+    uint64_t lastTick = 0;
+    for (const auto& ev : midi.events) {
+        const uint64_t tick = static_cast<uint64_t>(std::llround(std::max(0.0, ev.timeSec) * 960.0));
+        const uint32_t delta = (tick >= lastTick) ? static_cast<uint32_t>(tick - lastTick) : 0u;
+        lastTick = std::max(lastTick, tick);
+        pushVlq(delta);
+        const uint8_t status = static_cast<uint8_t>((ev.type & 0xF0u) | (ev.channel & 0x0Fu));
+        trk.push_back(status);
+        trk.push_back(ev.data1 & 0x7Fu);
+        if ((ev.type & 0xF0u) != 0xC0u) {
+            trk.push_back(ev.data2 & 0x7Fu);
+        }
+    }
+    pushVlq(0);
+    trk.push_back(0xFF); trk.push_back(0x2F); trk.push_back(0x00);
+
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        errOut = "Cannot write .MID file: " + path;
+        return false;
+    }
+    auto wr16 = [&](uint16_t v) { out.put(static_cast<char>((v >> 8) & 0xFF)); out.put(static_cast<char>(v & 0xFF)); };
+    auto wr32 = [&](uint32_t v) {
+        out.put(static_cast<char>((v >> 24) & 0xFF)); out.put(static_cast<char>((v >> 16) & 0xFF));
+        out.put(static_cast<char>((v >> 8) & 0xFF));  out.put(static_cast<char>(v & 0xFF));
+    };
+    out.write("MThd", 4); wr32(6); wr16(0); wr16(1); wr16(480);
+    out.write("MTrk", 4); wr32(static_cast<uint32_t>(trk.size()));
+    out.write(reinterpret_cast<const char*>(trk.data()), static_cast<std::streamsize>(trk.size()));
+    return static_cast<bool>(out);
 }
 
 } // namespace pw

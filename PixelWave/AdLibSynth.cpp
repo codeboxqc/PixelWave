@@ -281,6 +281,12 @@ void AdLibSynth::trigger(int patchIndex, float freqHz) {
     updateFreqRegisters(0, freqHz, true);
 }
 
+void AdLibSynth::triggerCustom(const Opl2Patch& patch, float freqHz) {
+    reset();
+    writeChannelPatch(0, patch, 127);
+    updateFreqRegisters(0, freqHz, true);
+}
+
 void AdLibSynth::setFrequency(float freqHz) {
     updateFreqRegisters(0, freqHz, keyOn_);
 }

@@ -83,7 +83,7 @@ private:
     float crushHeldL_ = 0.0f;
     float crushHeldR_ = 0.0f;
 
-    // Stereo ping-pong feedback delay
+    // Stereo ping-pong feedback delay (lazy dirty-tracked for zero-cost reset on dry notes)
     std::vector<float> delayL_ = std::vector<float>(kMaxDelaySamples, 0.0f);
     std::vector<float> delayR_ = std::vector<float>(kMaxDelaySamples, 0.0f);
     size_t delayWriteIdx_ = 0;
@@ -91,6 +91,8 @@ private:
     size_t delaySamplesR_ = 11520;
     float delayLpL_ = 0.0f;
     float delayLpR_ = 0.0f;
+    bool delayDirty_ = false;
+    bool reverbDirty_ = false;
 
     // Stereo Schroeder/Freeverb (4 combs + 2 allpasses per channel)
     std::array<CombFilter, 4> combsL_{};
@@ -98,8 +100,10 @@ private:
     std::array<AllpassFilter, 2> allpassL_{};
     std::array<AllpassFilter, 2> allpassR_{};
 
-    // Master dynamics envelope follower
+    // Master dynamics envelope follower (precomputed attack/release coefficients)
     float envFollower_ = 0.0f;
+    float compAtk_ = 0.005f;
+    float compRel_ = 0.00026f;
 
     // Stereo DC blockers (prevents any residual DC offset from asymmetric distortion)
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;

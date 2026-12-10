@@ -2,10 +2,13 @@
 
 #include "AudioEngine.hpp"
 #include "AudioExporter.hpp"
+#include "CreativeLab.hpp"
 #include "PresetManager.hpp"
+#include "MidiHardware.hpp"
 #include "MidiPlayer.hpp"
 #include "ProjectManager.hpp"
 #include "Settings.hpp"
+#include "SoundLabPatch.hpp"
 #include "SynthParams.hpp"
 #include "TrackerModule.hpp"
 #include "WaveformRenderer.hpp"
@@ -39,10 +42,22 @@ private:
     void drawSequencerWindow();
     void drawSongStudioWindow();
     void drawTrackerWindow();
+    void drawTrackerInstrumentsWindow();
+    SynthParams buildTrackerInstSynthParams(const TrackerInstrument& ti, int midiNote, float volume01 = 0.85f) const;
+    void auditionTrackerInstrument(int slotIdx, int midiNote);
+    bool exportTrackerInstrumentWav(const TrackerInstrument& ti, const std::string& path, int midiNote, std::string* errOut);
+    void applyTrackerInstToPiano(const TrackerInstrument& ti);
+    void sendTrackerInstsToSongStudio();
     void drawMpcPadsWindow();
     void drawMasterRackWindow();
     void drawPianoRollWindow();
     void drawSfxPackGenWindow();
+    void drawInstrumentCreatorWindow();
+    void drawSoundLabWindow();
+    void drawProLabWindow();
+    void drawCrtVisualizerWindow();
+    void syncSoundLabToLastInstrument(bool alsoUpdatePreview = true);
+    void slApplyAndAudition(const SoundLabPatch& p, bool pushUndo = true);
     void rebuildMidiNoteBars(const struct MidiSong& song);
     void playPianoNote(int midiNote);
 
@@ -81,6 +96,11 @@ private:
 
     // Tracker Song Editor state
     bool showTracker_ = false;
+    bool showTrackerInstruments_ = false;
+    bool trackerInstActiveOnly_ = true;
+    bool trackerUseInstOnKeys_ = true;
+    bool trackerTestUseSongNote_ = true;
+    int trackerTestMidi_ = 60;
     bool trackerRecMode_ = true;
     TrackerSong trackerSong_{};
     int trackerOrderCursor_ = 0;
@@ -96,12 +116,16 @@ private:
     std::array<float, 32> ledPeakHold_{};
 
     bool showMpcPads_ = false;
+    bool mpcLeftClickAssign_ = false;
     struct MpcPad {
         char label[24] = "Pad";
         int engine = 0;
         int subPatch = 0;
         int midi = 60;
         float r = 0.2f, g = 0.6f, b = 0.9f;
+        bool hasCustomParams = false;
+        SynthParams customParams{};
+        std::shared_ptr<const SamplerBuffer> customSample;
     };
     std::array<MpcPad, 16> mpcPads_{};
     int selectedMpcPad_ = 0;
@@ -110,6 +134,11 @@ private:
     AudioEngine::MasterRackSettings masterRack_{};
 
     bool showPianoRoll_ = false;
+    bool prUseCaptured_ = false;
+    bool prNativeC4_ = true;
+    SynthParams prCustomParams_{};
+    std::shared_ptr<const SamplerBuffer> prCustomSample_;
+    std::string prInstName_ = "Follow Live Synth";
     std::array<std::array<bool, 32>, 24> prGrid_{};
     std::array<float, 32> prAutoCutoff_{};
     bool prPlaying_ = false;
@@ -122,6 +151,77 @@ private:
     int sfxPackCount_ = 10;
     int sfxPackFmt_ = 0; // 0=WAV, 1=MP3
     char sfxPackDir_[256] = "sfx_pack";
+
+    // Purple Custom Instrument Creator & Loop Forge
+    bool showInstCreator_ = false;
+    bool instDraftInit_ = false;
+    SynthParams instDraft_{};
+    std::shared_ptr<const SamplerBuffer> instSampleBuf_;
+    char instNameBuf_[64] = "My Custom Inst";
+    bool instLoopPreview_ = false;
+    double instLoopAccum_ = 0.0;
+    std::array<float, 16> instHarmonics_{};
+    std::vector<float> instPreviewWave_;
+    bool instPreviewDirty_ = true;
+
+    // SOUND LAB — CREATE NEW SOUND (Pink / Magenta Workstation)
+    bool showSoundLab_ = false;
+    bool slInitDone_ = false;
+    bool slSyncToPiano_ = false;
+    MidiHardware midiHw_{};
+    std::array<bool, 128> hwMidiNoteDown_{};
+    SoundLabPatch slPatch_{};
+    SoundLabPatch slPatchB_{};
+    bool slCompareB_ = false;
+    SoundLabUndoStack slUndo_{50};
+    std::vector<SoundLabPatch> slVariations_;
+    int slVariationIdx_ = -1;
+    std::vector<SoundLabPatch> slPresets_;
+    std::vector<SoundLabPatch> slRecent_;
+    char slPromptBuf_[256] = "Create a completely original disco bass";
+    char slNameBuf_[64] = "Neon Disco Bass";
+    int slGenCat_ = 0;
+    int slDurPreset_ = 0; // 0=5s, 1=10s, 2=15s, 3=30s, 4=Custom
+    uint32_t slSeed_ = 1337u;
+    int slSelectedModId_ = 1;
+    int slWiringFromId_ = -1;
+    int slAddModType_ = 0;
+    int slTrackerSlot_ = 1;
+    std::vector<float> slPreviewWave_;
+    std::vector<float> slSpectrumDb_;
+    bool slPreviewDirty_ = true;
+    bool slLastInstDirty_ = false;
+
+    // PRO LAB (8 Next-Gen Creative Tools) & Retro CRT 3D Visualizer
+    bool showProLab_ = false;
+    bool showCrtVisualizer_ = false;
+    struct ProLabUiState {
+        PixelArtCanvas pixelCanvas{};
+        int pixelColorIdx = 0;
+        SoundLabPatch dnaParentA{};
+        SoundLabPatch dnaParentB{};
+        bool dnaInit = false;
+        float dnaBias = 0.5f;
+        float dnaMut = 0.35f;
+        std::array<SoundLabPatch, 6> dnaChildren{};
+        bool dnaHasChildren = false;
+        int demakeChipIdx = 0;
+        int demakeBpm = 128;
+        bool demakeAddAcc = true;
+        std::string demakeStatus;
+        int composerGenreIdx = 0;
+        int composerBpm = 0;
+        LifeEuclidState lifeEuclid{};
+        double lifeEuclidAccum = 0.0;
+        TrackerSong eraBackupSong{};
+        bool hasEraBackup = false;
+        int devCodeLang = 0;
+        char devSymBuf_[64] = "pixelwave_sfx";
+        int crtVizMode = 3;
+        std::array<std::array<float, 32>, 28> crtWaterfall{};
+        int crtWfRow = 0;
+    } proLab_{};
+
     bool autoScrollPiano_ = true;
     struct PianoNoteBar { double startSec; double endSec; int midiNote; bool isBass; };
     std::vector<PianoNoteBar> midiNoteBars_;

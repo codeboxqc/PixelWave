@@ -140,9 +140,13 @@
     <ClInclude Include="AudioEngine.hpp" />
     <ClInclude Include="AudioExporter.hpp" />
     <ClInclude Include="BuiltinPresets.hpp" />
+    <ClInclude Include="CreativeLab.hpp" />
     <ClInclude Include="Effects.hpp" />
     <ClInclude Include="Envelope.hpp" />
     <ClInclude Include="ExtraSynths.hpp" />
+    <ClInclude Include="MidiHardware.hpp" />
+    <ClInclude Include="SoundLabEngine.hpp" />
+    <ClInclude Include="SoundLabPatch.hpp" />
     <ClInclude Include="TrackerModule.hpp" />
     <ClInclude Include="Filter.hpp" />
     <ClInclude Include="MidiPlayer.hpp" />
@@ -164,9 +168,15 @@
     <ClCompile Include="Application.cpp" />
     <ClCompile Include="AudioEngine.cpp" />
     <ClCompile Include="AudioExporter.cpp" />
+    <ClCompile Include="CreativeLab.cpp" />
+    <ClCompile Include="CreativeLabUI.cpp" />
     <ClCompile Include="Effects.cpp" />
     <ClCompile Include="Envelope.cpp" />
     <ClCompile Include="ExtraSynths.cpp" />
+    <ClCompile Include="MidiHardware.cpp" />
+    <ClCompile Include="SoundLabEngine.cpp" />
+    <ClCompile Include="SoundLabPatch.cpp" />
+    <ClCompile Include="SoundLabUI.cpp" />
     <ClCompile Include="TrackerModule.cpp" />
     <ClCompile Include="Filter.cpp" />
     <ClCompile Include="main.cpp" />
@@ -187,7 +197,8 @@
     <ResourceCompile Include="PixelWave.rc" />
   </ItemGroup>
   <ItemGroup>
-    <Image Include="..\qqq.ico" />
+    <Image Include="..\pixelwave.ico" />
+    <Image Include="pixelwave.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

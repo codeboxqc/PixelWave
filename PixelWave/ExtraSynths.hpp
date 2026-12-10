@@ -135,8 +135,11 @@ private:
 // 6. Lo-Fi DPCM Sampler
 // ============================================================================
 struct SamplerBuffer {
-    std::vector<float> monoSamples;
+    std::vector<float> monoSamples;  // Left channel (or mono when rightSamples is empty)
+    std::vector<float> rightSamples; // Optional Right channel for true full-fidelity stereo samples (SoundLab / Stereo WAV)
     int sampleRate = 48000;
+    int rootMidi = 60;
+    int nativeBits = 16;
     std::string fileName = "Built-In Retro Hit";
     bool loopEnabled = false;
     uint32_t loopStart = 0;
@@ -154,6 +157,7 @@ public:
     void setSampleBuffer(std::shared_ptr<const SamplerBuffer> buf);
     void reset();
     float process(float freqHz, int rootMidi, float bitDepth);
+    void processStereo(float& outL, float& outR, float freqHz, int rootMidi, float bitDepth);
 
 private:
     double sampleRate_ = 48000.0;
