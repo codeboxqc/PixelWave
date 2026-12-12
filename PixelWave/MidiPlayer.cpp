@@ -59,6 +59,16 @@ std::string formatMidiNoteWithSolfege(int midiNote) {
 }
 
 bool MidiParser::loadFromFile(const std::string& path, MidiSong& outSong, std::string* errOut) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        if (errOut) *errOut = "Selected path is not a readable MIDI file: " + path;
+        return false;
+    }
+    const auto fsz = std::filesystem::file_size(path, ec);
+    if (ec || fsz < 14 || fsz > 32u * 1024u * 1024u) {
+        if (errOut) *errOut = "Invalid or oversized MIDI file: " + path;
+        return false;
+    }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
         if (errOut) *errOut = "Cannot open MIDI file: " + path;

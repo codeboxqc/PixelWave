@@ -1,4 +1,5 @@
 #include "Application.hpp"
+#include "FileDialog.hpp"
 
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -252,6 +253,7 @@ int Application::run() {
 }
 
 void Application::shutdown() {
+    cancelInAppFileDialog();
     settings_.save();
     presets_.saveUserPresets(settings_.userPresetsPath);
     audio_.shutdown();

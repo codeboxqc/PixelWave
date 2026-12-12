@@ -1,5 +1,6 @@
 #include "CreativeLab.hpp"
 #include "AdLibSynth.hpp"
+#include "ProjectManager.hpp"
 #include "RobotVoiceSynth.hpp"
 
 #include <algorithm>
@@ -250,6 +251,16 @@ void PixelArtCanvas::randomize(uint32_t seed) {
 }
 
 bool loadImageToPixelCanvas(const std::string& path, PixelArtCanvas& outCanvas, std::string* errOut) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        if (errOut) *errOut = "Selected path is not a readable image file: " + path;
+        return false;
+    }
+    const auto fsz = std::filesystem::file_size(path, ec);
+    if (ec || fsz < 20 || fsz > 64u * 1024u * 1024u) {
+        if (errOut) *errOut = "Invalid or overly large image file: " + path;
+        return false;
+    }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
         if (errOut) *errOut = "Cannot open image file: " + path;
@@ -1221,15 +1232,7 @@ void applyEraRemixToTracker(TrackerSong& song, int remixIdx) {
 // 7. Game-Dev Code & Retro Chip Register Exporters (.h/.py/.cs/.gd/.dro/.vgm)
 // ============================================================================
 std::string getExeDevExportDir() {
-    std::filesystem::path dir;
-#ifdef _WIN32
-    char exePath[MAX_PATH] = "";
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        dir = std::filesystem::path(exePath).parent_path() / "export_dev";
-    }
-#endif
-    if (dir.empty()) dir = std::filesystem::current_path() / "export_dev";
-    return dir.string();
+    return ProjectManager::getWritableAppSubdir("export_dev");
 }
 
 bool exportAudioAsCode(
@@ -1246,7 +1249,10 @@ bool exportAudioAsCode(
     }
     try {
         const std::filesystem::path fp(path);
-        if (fp.has_parent_path()) std::filesystem::create_directories(fp.parent_path());
+        if (fp.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(fp.parent_path(), ec);
+        }
         std::ofstream ofs(fp);
         if (!ofs) {
             errOut = "Cannot open output file: " + path;
@@ -1323,7 +1329,10 @@ bool exportTrackerAsDosboxDro(const std::string& path, const TrackerSong& song, 
     }
     try {
         const std::filesystem::path fp(path);
-        if (fp.has_parent_path()) std::filesystem::create_directories(fp.parent_path());
+        if (fp.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(fp.parent_path(), ec);
+        }
 
         // Build OPL2 register stream (up to 9 OPL2 hardware channels)
         std::vector<uint8_t> regCodemap;
@@ -1459,7 +1468,10 @@ bool exportTrackerAsGenesisVgm(const std::string& path, const TrackerSong& song,
     }
     try {
         const std::filesystem::path fp(path);
-        if (fp.has_parent_path()) std::filesystem::create_directories(fp.parent_path());
+        if (fp.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(fp.parent_path(), ec);
+        }
 
         std::vector<uint8_t> stream;
         auto writeYm = [&](uint8_t port, uint8_t reg, uint8_t val) {

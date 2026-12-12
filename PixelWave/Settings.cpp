@@ -9,7 +9,8 @@ namespace pw {
 using json = nlohmann::json;
 
 bool AppSettings::load(const std::string& path) {
-    if (!std::filesystem::exists(path)) return true;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return true;
     try {
         std::ifstream ifs(path);
         if (!ifs) return false;

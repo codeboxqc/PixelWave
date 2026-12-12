@@ -1,4 +1,5 @@
 #include "UI.hpp"
+#include "FileDialog.hpp"
 #include "SoundLabEngine.hpp"
 #include "imgui.h"
 
@@ -6,10 +7,6 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#ifdef _WIN32
-#include <windows.h>
-#include <commdlg.h>
-#endif
 
 namespace pw {
 
@@ -657,27 +654,29 @@ void StudioUI::drawSoundLabWindow() {
                 if (slPatch_.sample.granularEnabled && !audio_.isSoundLabPlaying()) audio_.soundLabPlay(slPatch_.baseMidi);
             }
             if (ImGui::Button("Import .WAV Sample...")) {
-#ifdef _WIN32
-                char filePath[MAX_PATH] = "";
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "Audio (*.wav;*.mp3)\0*.wav;*.mp3\0";
-                ofn.lpstrFile = filePath;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-                if (GetOpenFileNameA(&ofn)) {
-                    auto sb = std::make_shared<SamplerBuffer>();
-                    std::string err;
-                    if (loadWavForSampler(filePath, *sb, &err)) {
-                        slPatch_.sampleBuf = sb;
-                        slPatch_.sample.wavPath = filePath;
-                        slPatch_.sample.enabled = true;
-                        commitPatch(true);
-                    } else {
-                        setStatus(err, true);
+                requestOpenFile(
+                    "Import Sample into Sound Lab",
+                    {{"Audio (*.wav;*.mp3)", "*.wav;*.mp3"}, {"All Files (*.*)", "*.*"}},
+                    ProjectManager::getExeWavDir(),
+                    [this](const std::string& filePath) {
+                        auto sb = std::make_shared<SamplerBuffer>();
+                        std::string err;
+                        if (loadWavForSampler(filePath, *sb, &err)) {
+                            slPatch_.sampleBuf = sb;
+                            slPatch_.sample.wavPath = filePath;
+                            slPatch_.sample.enabled = true;
+                            slPatch_.validate();
+                            slUndo_.push(slPatch_);
+                            saveSoundLabAutosave(slPatch_);
+                            slPreviewDirty_ = true;
+                            slLastInstDirty_ = true;
+                            audio_.setSoundLabPatch(slPatch_);
+                            setStatus("Imported Sound Lab sample: " + sb->fileName);
+                        } else {
+                            setStatus(err, true);
+                        }
                     }
-                }
-#endif
+                );
             }
             if (slPatch_.sampleBuf) {
                 ImGui::SameLine();
@@ -824,49 +823,46 @@ void StudioUI::drawSoundLabWindow() {
             }
             ImGui::Separator();
             if (ImGui::Button("Export Sound Lab WAV", ImVec2(170.0f, 30.0f))) {
-#ifdef _WIN32
                 const std::string wavDir = ProjectManager::getExeWavDir();
                 std::error_code ec;
                 std::filesystem::create_directories(wavDir, ec);
-                char fp[MAX_PATH] = "soundlab_sound.wav";
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "WAV Audio (*.wav)\0*.wav\0";
-                ofn.lpstrInitialDir = wavDir.c_str();
-                ofn.lpstrFile = fp;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.lpstrDefExt = "wav";
-                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-                if (GetSaveFileNameA(&ofn)) {
-                    std::vector<float> buf;
-                    SoundLabEngine::renderOffline(slPatch_, 48000, buf);
-                    std::string err;
-                    if (AudioExporter::writeWavFile(fp, buf, 48000, 2, WavBitDepth::PCM16, err)) {
-                        setStatus(std::string("Exported Sound Lab WAV: ") + fp);
+                requestSaveFile(
+                    "Export Sound Lab WAV",
+                    "soundlab_sound.wav",
+                    {{"WAV Audio (*.wav)", "*.wav"}},
+                    "wav",
+                    wavDir,
+                    [this](const std::string& fp) {
+                        std::vector<float> buf;
+                        SoundLabEngine::renderOffline(slPatch_, 48000, buf);
+                        std::string err;
+                        if (AudioExporter::writeWavFile(fp, buf, 48000, 2, WavBitDepth::PCM16, err)) {
+                            setStatus("Exported Sound Lab WAV: " + fp);
+                        } else {
+                            setStatus("WAV export failed: " + err, true);
+                        }
                     }
-                }
-#endif
+                );
             }
             ImGui::SameLine();
             if (ImGui::Button("Export Sound Lab MP3", ImVec2(-1.0f, 30.0f))) {
-#ifdef _WIN32
-                char fp[MAX_PATH] = "soundlab_sound.mp3";
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "MP3 Audio (*.mp3)\0*.mp3\0";
-                ofn.lpstrFile = fp;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.lpstrDefExt = "mp3";
-                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-                if (GetSaveFileNameA(&ofn)) {
-                    std::vector<float> buf;
-                    SoundLabEngine::renderOffline(slPatch_, 44100, buf);
-                    std::string err;
-                    if (AudioExporter::writeMp3File(fp, buf, 44100, 2, 192, nullptr, err)) {
-                        setStatus(std::string("Exported Sound Lab MP3: ") + fp);
+                requestSaveFile(
+                    "Export Sound Lab MP3",
+                    "soundlab_sound.mp3",
+                    {{"MP3 Audio (*.mp3)", "*.mp3"}},
+                    "mp3",
+                    ProjectManager::getExeWavDir(),
+                    [this](const std::string& fp) {
+                        std::vector<float> buf;
+                        SoundLabEngine::renderOffline(slPatch_, 44100, buf);
+                        std::string err;
+                        if (AudioExporter::writeMp3File(fp, buf, 44100, 2, 192, nullptr, err)) {
+                            setStatus("Exported Sound Lab MP3: " + fp);
+                        } else {
+                            setStatus("MP3 export failed: " + err, true);
+                        }
                     }
-                }
-#endif
+                );
             }
 
             ImGui::Columns(1);

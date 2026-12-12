@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -300,7 +301,8 @@ bool ProjectManager::saveProject(const ProjectData& project, const std::string& 
 
         const std::filesystem::path p(filePath);
         if (p.has_parent_path()) {
-            std::filesystem::create_directories(p.parent_path());
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
         }
 
         std::ofstream ofs(filePath);
@@ -322,8 +324,13 @@ bool ProjectManager::saveProject(const ProjectData& project, const std::string& 
 
 bool ProjectManager::loadProject(const std::string& filePath, ProjectData& outProject, std::string* errOut) {
     try {
-        if (!std::filesystem::exists(filePath)) {
+        std::error_code ec;
+        if (!std::filesystem::exists(filePath, ec) || ec) {
             if (errOut) *errOut = "Project file does not exist: " + filePath;
+            return false;
+        }
+        if (std::filesystem::is_directory(filePath, ec)) {
+            if (errOut) *errOut = "Selected path is a folder, not a project file: " + filePath;
             return false;
         }
         std::ifstream ifs(filePath);
@@ -368,23 +375,89 @@ bool ProjectManager::loadProject(const std::string& filePath, ProjectData& outPr
     }
 }
 
-static std::string getExeSubdirImpl(const char* sub) {
+static std::string getEnvSafe(const char* name) {
+#ifdef _WIN32
+    char buf[1024] = "";
+    const DWORD n = GetEnvironmentVariableA(name, buf, static_cast<DWORD>(sizeof(buf)));
+    if (n > 0 && n < sizeof(buf)) return std::string(buf, n);
+    return {};
+#else
+    const char* v = std::getenv(name);
+    return (v && v[0]) ? std::string(v) : std::string();
+#endif
+}
+
+std::string ProjectManager::getExeDir() {
     std::filesystem::path dir;
 #ifdef _WIN32
     char exePath[MAX_PATH] = "";
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        dir = std::filesystem::path(exePath).parent_path() / sub;
+        dir = std::filesystem::path(exePath).parent_path();
+    }
+#elif defined(__linux__)
+    std::error_code ec;
+    auto exePath = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !exePath.empty()) {
+        dir = exePath.parent_path();
     }
 #endif
     if (dir.empty()) {
-        dir = std::filesystem::current_path() / sub;
+        std::error_code ec;
+        dir = std::filesystem::current_path(ec);
+    }
+    if (dir.empty()) {
+        const std::string home = getEnvSafe("HOME");
+        dir = home.empty() ? std::filesystem::path(".") : std::filesystem::path(home);
     }
     return dir.string();
 }
 
-std::string ProjectManager::getExeInstrumentDir() { return getExeSubdirImpl("instrument"); }
-std::string ProjectManager::getExeWavDir() { return getExeSubdirImpl("wav"); }
-std::string ProjectManager::getExeRecDir() { return getExeSubdirImpl("rec"); }
+static bool canWriteToDirectory(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec || !std::filesystem::is_directory(dir, ec)) return false;
+    const std::filesystem::path probe = dir / ".pw_write_probe.tmp";
+    {
+        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+    }
+    std::filesystem::remove(probe, ec);
+    return true;
+}
+
+std::string ProjectManager::getWritableAppSubdir(const char* subdir) {
+    const char* sub = (subdir && subdir[0]) ? subdir : "data";
+    const std::filesystem::path exeCandidate = std::filesystem::path(getExeDir()) / sub;
+    if (canWriteToDirectory(exeCandidate)) {
+        return exeCandidate.string();
+    }
+
+    // Fallback when executable directory is read-only (e.g. /usr/bin, /opt, AppImage on Linux)
+    std::filesystem::path fallbackBase;
+#ifdef _WIN32
+    const std::string localApp = getEnvSafe("LOCALAPPDATA");
+    if (!localApp.empty()) fallbackBase = std::filesystem::path(localApp) / "PixelWave";
+#else
+    const std::string xdg = getEnvSafe("XDG_DATA_HOME");
+    if (!xdg.empty()) {
+        fallbackBase = std::filesystem::path(xdg) / "PixelWave";
+    } else {
+        const std::string home = getEnvSafe("HOME");
+        if (!home.empty()) fallbackBase = std::filesystem::path(home) / ".local" / "share" / "PixelWave";
+    }
+#endif
+    if (!fallbackBase.empty()) {
+        const std::filesystem::path fb = fallbackBase / sub;
+        std::error_code ec;
+        std::filesystem::create_directories(fb, ec);
+        if (!ec) return fb.string();
+    }
+    return exeCandidate.string();
+}
+
+std::string ProjectManager::getExeInstrumentDir() { return getWritableAppSubdir("instrument"); }
+std::string ProjectManager::getExeWavDir() { return getWritableAppSubdir("wav"); }
+std::string ProjectManager::getExeRecDir() { return getWritableAppSubdir("rec"); }
 
 bool ProjectManager::saveCustomInstrument(const std::string& name, const SynthParams& params, std::string* errOut, std::shared_ptr<const SamplerBuffer> sampleBuf) {
     try {
@@ -398,7 +471,8 @@ bool ProjectManager::saveCustomInstrument(const std::string& name, const SynthPa
         if (slug.empty()) slug = "custom_instrument";
 
         const std::filesystem::path dir(getExeInstrumentDir());
-        std::filesystem::create_directories(dir);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
         const std::filesystem::path file = dir / (slug + ".pwinst.json");
         return saveCustomInstrumentToPath(file.string(), cleanName, params, errOut, std::move(sampleBuf));
     } catch (const std::exception& e) {
@@ -411,7 +485,8 @@ bool ProjectManager::saveCustomInstrumentToPath(const std::string& filePath, con
     try {
         const std::filesystem::path p(filePath);
         if (p.has_parent_path()) {
-            std::filesystem::create_directories(p.parent_path());
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
         }
         json root;
         root["application"] = "PixelWave Studio";
@@ -465,19 +540,23 @@ bool ProjectManager::saveCustomInstrumentToPath(const std::string& filePath, con
 
 std::vector<Preset> ProjectManager::loadCustomInstrumentsFromDir() {
     std::vector<Preset> out;
-    std::error_code ec;
-    const std::filesystem::path dir(getExeInstrumentDir());
-    if (!std::filesystem::exists(dir, ec)) return out;
+    try {
+        std::error_code ec;
+        const std::filesystem::path dir(getExeInstrumentDir());
+        if (!std::filesystem::exists(dir, ec) || ec || !std::filesystem::is_directory(dir, ec)) return out;
 
-    std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string fn = entry.path().filename().string();
-        if (fn.size() > 12 && fn.compare(fn.size() - 12, 12, ".pwinst.json") == 0) {
-            files.push_back(entry.path());
+        std::vector<std::filesystem::path> files;
+        std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        std::filesystem::directory_iterator end;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::error_code entryEc;
+            if (!it->is_regular_file(entryEc) || entryEc) continue;
+            const std::string fn = it->path().filename().string();
+            if (fn.size() > 12 && fn.compare(fn.size() - 12, 12, ".pwinst.json") == 0) {
+                files.push_back(it->path());
+            }
         }
-    }
-    std::sort(files.begin(), files.end());
+        std::sort(files.begin(), files.end());
 
     for (const auto& f : files) {
         try {
@@ -509,6 +588,8 @@ std::vector<Preset> ProjectManager::loadCustomInstrumentsFromDir() {
             }
         } catch (...) {
         }
+    }
+    } catch (...) {
     }
     return out;
 }

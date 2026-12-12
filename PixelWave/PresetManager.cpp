@@ -1042,7 +1042,8 @@ bool PresetManager::saveUserPresets(const std::string& filePath, std::string* er
 
         const std::filesystem::path p(filePath);
         if (p.has_parent_path()) {
-            std::filesystem::create_directories(p.parent_path());
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
         }
         std::ofstream ofs(filePath);
         if (!ofs) {
@@ -1058,7 +1059,8 @@ bool PresetManager::saveUserPresets(const std::string& filePath, std::string* er
 }
 
 bool PresetManager::loadUserPresets(const std::string& filePath, std::string* errOut) {
-    if (!std::filesystem::exists(filePath)) return true; // Fresh install
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(filePath, ec) || ec) return true; // Fresh install
     try {
         std::ifstream ifs(filePath);
         if (!ifs) {

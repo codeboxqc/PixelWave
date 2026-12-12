@@ -34,7 +34,9 @@ public:
     static bool loadProject(const std::string& filePath, ProjectData& outProject, std::string* errOut = nullptr);
     static bool validateProjectJson(const std::string& jsonText, std::string* errOut = nullptr);
 
-    // Custom Instrument, WAV export, and REC folders next to the executable
+    // Executable directory & writable subdirectories (auto-fallback to XDG/Home if exe dir is read-only on Linux)
+    static std::string getExeDir();
+    static std::string getWritableAppSubdir(const char* subdir);
     static std::string getExeInstrumentDir();
     static std::string getExeWavDir();
     static std::string getExeRecDir();

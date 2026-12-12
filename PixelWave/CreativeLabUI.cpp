@@ -1,5 +1,6 @@
 #include "UI.hpp"
 #include "CreativeLab.hpp"
+#include "FileDialog.hpp"
 #include "SoundLabEngine.hpp"
 #include "WaveformRenderer.hpp"
 #include "imgui.h"
@@ -10,11 +11,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <commdlg.h>
-#endif
 
 namespace pw {
 
@@ -155,22 +151,16 @@ void StudioUI::drawProLabWindow() {
             if (ImGui::Button("Clear Canvas", ImVec2(110.0f, 0.0f))) cv.clear();
             ImGui::SameLine();
             if (ImGui::Button("Load .BMP/.PPM", ImVec2(125.0f, 0.0f))) {
-#ifdef _WIN32
-                char fp[MAX_PATH] = "";
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "Bitmap / PPM Images (*.bmp;*.ppm)\0*.bmp;*.ppm\0All Files (*.*)\0*.*\0";
-                ofn.lpstrFile = fp;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-                if (GetOpenFileNameA(&ofn)) {
-                    std::string err;
-                    if (loadImageToPixelCanvas(fp, cv, &err)) setStatus(std::string("Loaded image into Pixel-to-Wave: ") + fp);
-                    else setStatus(err, true);
-                }
-#else
-                setStatus("Native file dialog is Windows-only; use sprites, paint on the grid, or Random Pixel Art.", true);
-#endif
+                requestOpenFile(
+                    "Load Image for Pixel-to-Wave",
+                    {{"Bitmap / PPM Images (*.bmp;*.ppm)", "*.bmp;*.ppm"}, {"All Files (*.*)", "*.*"}},
+                    "",
+                    [this](const std::string& fp) {
+                        std::string err;
+                        if (loadImageToPixelCanvas(fp, proLab_.pixelCanvas, &err)) setStatus("Loaded image into Pixel-to-Wave: " + fp);
+                        else setStatus(err, true);
+                    }
+                );
             }
 
             ImGui::Separator();
@@ -298,41 +288,35 @@ void StudioUI::drawProLabWindow() {
             ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.62f, 0.85f, 1.0f));
             if (ImGui::Button("Load .WAV / .MP3 & Transcribe -> Red Tracker", ImVec2(360.0f, 36.0f))) {
-#ifdef _WIN32
-                char fp[MAX_PATH] = "";
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "Audio Files (*.wav;*.mp3)\0*.wav;*.mp3\0All Files (*.*)\0*.*\0";
-                ofn.lpstrFile = fp;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-                if (GetOpenFileNameA(&ofn)) {
-                    SamplerBuffer sb;
-                    std::string err;
-                    if (loadWavForSampler(fp, sb, &err)) {
-                        TrackerSong outS;
-                        std::string summary;
-                        if (transcribeAudioToTracker(sb.monoSamples, sb.sampleRate, proLab_.demakeChipIdx, proLab_.demakeBpm, proLab_.demakeAddAcc, outS, &summary)) {
-                            trackerSong_ = std::move(outS);
-                            std::snprintf(trackerTitleBuf_, sizeof(trackerTitleBuf_), "%s", trackerSong_.title.c_str());
-                            trackerOrderCursor_ = trackerRowCursor_ = trackerChanCursor_ = 0;
-                            audio_.setTrackerSong(trackerSong_);
-                            audio_.trackerPlay(false, 0, 0);
-                            showTracker_ = true;
-                            proLab_.demakeStatus = summary;
-                            setStatus(summary);
+                requestOpenFile(
+                    "Load Audio for 8-Bit Demake Transcriber",
+                    {{"Audio Files (*.wav;*.mp3)", "*.wav;*.mp3"}, {"All Files (*.*)", "*.*"}},
+                    ProjectManager::getExeWavDir(),
+                    [this](const std::string& fp) {
+                        SamplerBuffer sb;
+                        std::string err;
+                        if (loadWavForSampler(fp, sb, &err)) {
+                            TrackerSong outS;
+                            std::string summary;
+                            if (transcribeAudioToTracker(sb.monoSamples, sb.sampleRate, proLab_.demakeChipIdx, proLab_.demakeBpm, proLab_.demakeAddAcc, outS, &summary)) {
+                                trackerSong_ = std::move(outS);
+                                std::snprintf(trackerTitleBuf_, sizeof(trackerTitleBuf_), "%s", trackerSong_.title.c_str());
+                                trackerOrderCursor_ = trackerRowCursor_ = trackerChanCursor_ = 0;
+                                audio_.setTrackerSong(trackerSong_);
+                                audio_.trackerPlay(false, 0, 0);
+                                showTracker_ = true;
+                                proLab_.demakeStatus = summary;
+                                setStatus(summary);
+                            } else {
+                                proLab_.demakeStatus = "No pitched melody detected in audio file.";
+                                setStatus(proLab_.demakeStatus, true);
+                            }
                         } else {
-                            proLab_.demakeStatus = "No pitched melody detected in audio file.";
-                            setStatus(proLab_.demakeStatus, true);
+                            proLab_.demakeStatus = err;
+                            setStatus(err, true);
                         }
-                    } else {
-                        proLab_.demakeStatus = err;
-                        setStatus(err, true);
                     }
-                }
-#else
-                setStatus("Native file dialog is Windows-only; use 'Transcribe Current Sampler / SoundLab -> Tracker'.", true);
-#endif
+                );
             }
             ImGui::PopStyleColor();
             ImGui::SameLine();

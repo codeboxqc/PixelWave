@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -42,6 +43,11 @@ std::string readFixedStr(const uint8_t* p, size_t maxLen) {
 }
 
 bool readFileBytes(const std::string& path, std::vector<uint8_t>& out, std::string& errOut) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        errOut = "Selected path is not a readable file: " + path;
+        return false;
+    }
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
         errOut = "Cannot open file: " + path;
@@ -1040,6 +1046,11 @@ bool saveTrackerPwtrk(const std::string& path, const TrackerSong& song, std::str
         }
         j["instruments"] = std::move(insts);
 
+        const std::filesystem::path fp(path);
+        if (fp.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(fp.parent_path(), ec);
+        }
         std::ofstream out(path, std::ios::binary);
         if (!out) {
             errOut = "Cannot write file: " + path;
@@ -1055,6 +1066,11 @@ bool saveTrackerPwtrk(const std::string& path, const TrackerSong& song, std::str
 
 bool exportTrackerMod(const std::string& path, const TrackerSong& song, std::string& errOut) {
     const int ch = (song.numChannels <= 4) ? 4 : 8;
+    const std::filesystem::path fp(path);
+    if (fp.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(fp.parent_path(), ec);
+    }
     std::ofstream out(path, std::ios::binary);
     if (!out) {
         errOut = "Cannot write .MOD file: " + path;
@@ -1426,6 +1442,11 @@ bool exportTrackerMid(const std::string& path, const TrackerSong& song, std::str
     pushVlq(0);
     trk.push_back(0xFF); trk.push_back(0x2F); trk.push_back(0x00);
 
+    const std::filesystem::path fp(path);
+    if (fp.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(fp.parent_path(), ec);
+    }
     std::ofstream out(path, std::ios::binary);
     if (!out) {
         errOut = "Cannot write .MID file: " + path;

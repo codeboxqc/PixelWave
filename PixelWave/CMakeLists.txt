@@ -215,6 +215,7 @@ endif()
 
 # Desktop GUI Application
 add_executable(PixelWaveStudio
+    FileDialog.cpp
     WaveformRenderer.cpp
     UI.cpp
     SoundLabUI.cpp

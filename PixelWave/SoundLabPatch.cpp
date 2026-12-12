@@ -1,5 +1,6 @@
 #include "SoundLabPatch.hpp"
 #include "AdLibSynth.hpp"
+#include "ProjectManager.hpp"
 #include "RobotVoiceSynth.hpp"
 
 #include <nlohmann/json.hpp>
@@ -1021,15 +1022,7 @@ SoundLabPatch mutateSoundLabPatch(const SoundLabPatch& src, uint32_t seed) {
 // Versioned JSON Preset & Autosave Storage
 // ============================================================================
 std::string getSoundLabPresetDir() {
-    std::filesystem::path dir;
-#ifdef _WIN32
-    char exePath[MAX_PATH] = "";
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        dir = std::filesystem::path(exePath).parent_path() / "soundlab_presets";
-    }
-#endif
-    if (dir.empty()) dir = std::filesystem::current_path() / "soundlab_presets";
-    return dir.string();
+    return ProjectManager::getWritableAppSubdir("soundlab_presets");
 }
 
 namespace {
@@ -1205,7 +1198,8 @@ bool jsonToPatch(const json& j, SoundLabPatch& out) {
         p.sample.loopEnd01 = s.value("l1", 1.0f);
         p.sample.slicePos01 = s.value("slice", 0.0f);
         p.sample.mix = s.value("mix", 0.5f);
-        if (!p.sample.wavPath.empty() && std::filesystem::exists(p.sample.wavPath)) {
+        std::error_code wavEc;
+        if (!p.sample.wavPath.empty() && std::filesystem::is_regular_file(p.sample.wavPath, wavEc) && !wavEc) {
             auto sb = std::make_shared<SamplerBuffer>();
             if (loadWavForSampler(p.sample.wavPath, *sb, nullptr)) p.sampleBuf = sb;
         }
@@ -1237,7 +1231,10 @@ bool jsonToPatch(const json& j, SoundLabPatch& out) {
 bool saveSoundLabPresetToPath(const std::string& path, const SoundLabPatch& patch, std::string* errOut) {
     try {
         const std::filesystem::path fp(path);
-        if (fp.has_parent_path()) std::filesystem::create_directories(fp.parent_path());
+        if (fp.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(fp.parent_path(), ec);
+        }
         std::ofstream ofs(fp);
         if (!ofs) {
             if (errOut) *errOut = "Cannot write Sound Lab preset: " + path;
@@ -1264,6 +1261,11 @@ bool saveSoundLabPreset(const SoundLabPatch& patch, std::string* errOut) {
 
 bool loadSoundLabPresetFromPath(const std::string& path, SoundLabPatch& outPatch, std::string* errOut) {
     try {
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec)) {
+            if (errOut) *errOut = "Path is a folder, not a preset file: " + path;
+            return false;
+        }
         std::ifstream ifs(path);
         if (!ifs) {
             if (errOut) *errOut = "Cannot open preset: " + path;
@@ -1283,25 +1285,31 @@ bool loadSoundLabPresetFromPath(const std::string& path, SoundLabPatch& outPatch
 
 std::vector<SoundLabPatch> loadAllSoundLabPresets() {
     std::vector<SoundLabPatch> out;
-    std::error_code ec;
-    const std::filesystem::path dir(getSoundLabPresetDir());
-    if (!std::filesystem::exists(dir, ec)) return out;
-    std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string fn = entry.path().filename().string();
-        if (fn == "autosave.pwlab.json") continue;
-        if (fn.size() > 11 && fn.compare(fn.size() - 11, 11, ".pwlab.json") == 0) {
-            files.push_back(entry.path());
+    try {
+        std::error_code ec;
+        const std::filesystem::path dir(getSoundLabPresetDir());
+        if (!std::filesystem::exists(dir, ec) || ec || !std::filesystem::is_directory(dir, ec)) return out;
+        std::vector<std::filesystem::path> files;
+        std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        std::filesystem::directory_iterator end;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::error_code entryEc;
+            if (!it->is_regular_file(entryEc) || entryEc) continue;
+            const std::string fn = it->path().filename().string();
+            if (fn == "autosave.pwlab.json") continue;
+            if (fn.size() > 11 && fn.compare(fn.size() - 11, 11, ".pwlab.json") == 0) {
+                files.push_back(it->path());
+            }
         }
-    }
-    std::sort(files.begin(), files.end());
-    for (const auto& f : files) {
-        SoundLabPatch p;
-        if (loadSoundLabPresetFromPath(f.string(), p, nullptr)) {
-            p.id = f.string();
-            out.push_back(std::move(p));
+        std::sort(files.begin(), files.end());
+        for (const auto& f : files) {
+            SoundLabPatch p;
+            if (loadSoundLabPresetFromPath(f.string(), p, nullptr)) {
+                p.id = f.string();
+                out.push_back(std::move(p));
+            }
         }
+    } catch (...) {
     }
     return out;
 }
@@ -1317,8 +1325,9 @@ void saveSoundLabAutosave(const SoundLabPatch& patch) {
 }
 
 bool loadSoundLabAutosave(SoundLabPatch& outPatch) {
+    std::error_code ec;
     const std::filesystem::path fp = std::filesystem::path(getSoundLabPresetDir()) / "autosave.pwlab.json";
-    if (!std::filesystem::exists(fp)) return false;
+    if (!std::filesystem::is_regular_file(fp, ec) || ec) return false;
     return loadSoundLabPresetFromPath(fp.string(), outPatch, nullptr);
 }
 

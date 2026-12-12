@@ -1,6 +1,7 @@
 #include "UI.hpp"
 #include "AdLibSynth.hpp"
 #include "ExtraSynths.hpp"
+#include "FileDialog.hpp"
 #include "MidiPlayer.hpp"
 #include "RobotVoiceSynth.hpp"
 #include "SoundLabEngine.hpp"
@@ -11,11 +12,6 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <commdlg.h>
-#endif
 
 #include <algorithm>
 #include <cctype>
@@ -180,7 +176,7 @@ void StudioUI::setStatus(const std::string& msg, bool isError) {
 
 void StudioUI::handleKeyboardShortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput) return;
+    if (io.WantTextInput || isInAppFileDialogOpen()) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
         if (audio_.isPlaying() && !audio_.isPaused()) audio_.stop();
@@ -404,6 +400,7 @@ void StudioUI::renderFrame(int windowWidth, int windowHeight) {
     drawSoundLabWindow();
     drawProLabWindow();
     drawCrtVisualizerWindow();
+    drawInAppFileDialog(nullptr);
 
     ImGui::End();
 }
@@ -878,27 +875,23 @@ void StudioUI::drawLeftPanel() {
         auto curBuf = getGlobalSamplerBuffer();
         ImGui::TextDisabled("Sample: %s", curBuf ? curBuf->fileName.c_str() : "Built-In Retro Hit");
         if (ImGui::Button("Load .WAV Sample", ImVec2(-1.0f, 0.0f))) {
-#ifdef _WIN32
-            char fileBuf[512] = "";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "Audio Files (*.wav;*.mp3)\0*.wav;*.mp3\0All Files (*.*)\0*.*\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = sizeof(fileBuf);
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameA(&ofn)) {
-                auto loaded = std::make_shared<SamplerBuffer>();
-                std::string err;
-                if (loadWavForSampler(fileBuf, *loaded, &err)) {
-                    setGlobalSamplerBuffer(loaded);
-                    markWaveformDirty(false);
-                    audio_.restart();
-                    setStatus("Loaded sample: " + loaded->fileName);
-                } else {
-                    setStatus("Sample load failed: " + err, true);
+            requestOpenFile(
+                "Load Sample (.wav / .mp3)",
+                {{"Audio Files (*.wav;*.mp3)", "*.wav;*.mp3"}, {"All Files (*.*)", "*.*"}},
+                ProjectManager::getExeWavDir(),
+                [this](const std::string& fileBuf) {
+                    auto loaded = std::make_shared<SamplerBuffer>();
+                    std::string err;
+                    if (loadWavForSampler(fileBuf, *loaded, &err)) {
+                        setGlobalSamplerBuffer(loaded);
+                        markWaveformDirty(false);
+                        audio_.restart();
+                        setStatus("Loaded sample: " + loaded->fileName);
+                    } else {
+                        setStatus("Sample load failed: " + err, true);
+                    }
                 }
-            }
-#endif
+            );
         }
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::SliderFloat("##SmpBits", &project_.params.samplerBits, 2.0f, 16.0f, "DPCM Bits: %.0f-bit")) markWaveformDirty(false);
@@ -1487,6 +1480,17 @@ void StudioUI::drawExportModal() {
         ImGui::Separator();
 
         ImGui::InputText("Output Folder", exportDirBuf_, sizeof(exportDirBuf_));
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##ExpDir")) {
+            requestSelectFolder(
+                "Select Export Output Folder",
+                exportDirBuf_,
+                [this](const std::string& dir) {
+                    copyStr(exportDirBuf_, sizeof(exportDirBuf_), dir);
+                },
+                "ExportAudio"
+            );
+        }
         ImGui::InputText("Filename", exportNameBuf_, sizeof(exportNameBuf_));
 
         int fmtIdx = static_cast<int>(es.format);
@@ -1555,6 +1559,7 @@ void StudioUI::drawExportModal() {
         if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
+        drawInAppFileDialog("ExportAudio");
         ImGui::EndPopup();
     }
 }
@@ -1624,6 +1629,7 @@ void StudioUI::drawAudioSettingsModal() {
         if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
+        drawInAppFileDialog("ExportAudio");
         ImGui::EndPopup();
     }
 }
@@ -1636,6 +1642,20 @@ void StudioUI::drawProjectModal() {
     if (ImGui::BeginPopupModal("Save Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::InputText("Project Name", projectNameBuf_, sizeof(projectNameBuf_));
         ImGui::InputText("File Path (.json)", projectPathBuf_, sizeof(projectPathBuf_));
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##ProjSave")) {
+            requestSaveFile(
+                "Save Project As",
+                projectPathBuf_,
+                {{"PixelWave Project (*.pws.json)", "*.pws.json"}, {"JSON Files (*.json)", "*.json"}},
+                "pws.json",
+                settings_.lastProjectDir,
+                [this](const std::string& p) {
+                    copyStr(projectPathBuf_, sizeof(projectPathBuf_), p);
+                },
+                "SaveProject"
+            );
+        }
         if (ImGui::Button("Save JSON", ImVec2(120.0f, 0.0f))) {
             project_.name = projectNameBuf_;
             project_.filePath = projectPathBuf_;
@@ -1649,6 +1669,7 @@ void StudioUI::drawProjectModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        drawInAppFileDialog("SaveProject");
         ImGui::EndPopup();
     }
 
@@ -1658,6 +1679,18 @@ void StudioUI::drawProjectModal() {
     }
     if (ImGui::BeginPopupModal("Open Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::InputText("Project File Path", projectPathBuf_, sizeof(projectPathBuf_));
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##ProjOpen")) {
+            requestOpenFile(
+                "Open Project",
+                {{"PixelWave Project (*.pws.json)", "*.pws.json"}, {"JSON Files (*.json)", "*.json"}, {"All Files (*.*)", "*.*"}},
+                settings_.lastProjectDir,
+                [this](const std::string& p) {
+                    copyStr(projectPathBuf_, sizeof(projectPathBuf_), p);
+                },
+                "OpenProject"
+            );
+        }
         if (ImGui::Button("Load JSON", ImVec2(120.0f, 0.0f))) {
             ProjectData loaded;
             std::string err;
@@ -1677,6 +1710,7 @@ void StudioUI::drawProjectModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        drawInAppFileDialog("OpenProject");
         ImGui::EndPopup();
     }
 }
@@ -1885,29 +1919,25 @@ void StudioUI::drawPianoPanel(float /*width*/) {
 
     // Header row 2: MIDI Player + Mode 1 (Auto Play) / Mode 2 (Learn / Wait Key)
     if (ImGui::Button("Load .MID")) {
-#ifdef _WIN32
-        char fileBuf[512] = "";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "MIDI Files (*.mid;*.midi)\0*.mid;*.midi\0All Files (*.*)\0*.*\0";
-        ofn.lpstrFile = fileBuf;
-        ofn.nMaxFile = sizeof(fileBuf);
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameA(&ofn)) {
-            MidiSong song;
-            std::string err;
-            if (MidiParser::loadFromFile(fileBuf, song, &err)) {
-                loadedMidiSong_ = song;
-                loadedMidiTitle_ = song.title;
-                rebuildMidiNoteBars(song);
-                audio_.loadMidiSong(song);
-                audio_.midiPlay();
-                setStatus("Loaded MIDI: " + song.title);
-            } else {
-                setStatus("MIDI Load Error: " + err, true);
+        requestOpenFile(
+            "Load MIDI File",
+            {{"MIDI Files (*.mid;*.midi)", "*.mid;*.midi"}, {"All Files (*.*)", "*.*"}},
+            "",
+            [this](const std::string& fileBuf) {
+                MidiSong song;
+                std::string err;
+                if (MidiParser::loadFromFile(fileBuf, song, &err)) {
+                    loadedMidiSong_ = song;
+                    loadedMidiTitle_ = song.title;
+                    rebuildMidiNoteBars(song);
+                    audio_.loadMidiSong(song);
+                    audio_.midiPlay();
+                    setStatus("Loaded MIDI: " + song.title);
+                } else {
+                    setStatus("MIDI Load Error: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     if (ImGui::Button("Demo Song")) {
@@ -2100,7 +2130,7 @@ void StudioUI::drawPianoPanel(float /*width*/) {
 
     const ImGuiIO& io = ImGui::GetIO();
     auto isKeyHeldOnPc = [&](int offset) -> bool {
-        if (io.WantTextInput || io.KeyCtrl || io.KeyAlt) return false;
+        if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || isInAppFileDialogOpen()) return false;
         for (const auto& h : kHints) {
             if (h.offset == offset && ImGui::IsKeyDown(h.key)) return true;
         }
@@ -2324,17 +2354,7 @@ void StudioUI::rebuildMidiNoteBars(const MidiSong& song) {
 void StudioUI::drawSequencerWindow() {
     if (!showSequencer_) return;
     auto getPresetsDir = []() -> std::filesystem::path {
-        std::filesystem::path dir;
-#ifdef _WIN32
-        char exePath[MAX_PATH] = "";
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            dir = std::filesystem::path(exePath).parent_path() / "presets";
-        } else {
-            dir = std::filesystem::current_path() / "presets";
-        }
-#else
-        dir = std::filesystem::current_path() / "presets";
-#endif
+        std::filesystem::path dir(ProjectManager::getWritableAppSubdir("presets"));
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         return dir;
@@ -2354,75 +2374,71 @@ void StudioUI::drawSequencerWindow() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Save 16-Step")) {
-#ifdef _WIN32
             const auto dir = getPresetsDir();
-            const std::string initDir = dir.string();
-            char fileBuf[512] = "pattern_01.pwseq.json";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "PixelWave Seq (*.pwseq.json)\0*.pwseq.json\0JSON Files (*.json)\0*.json\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = sizeof(fileBuf);
-            ofn.lpstrInitialDir = initDir.c_str();
-            ofn.lpstrDefExt = "pwseq.json";
-            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-            if (GetSaveFileNameA(&ofn)) {
-                nlohmann::json j;
-                j["bpm"] = audio_.sequencerBpm();
-                for (int tr = 0; tr < 4; ++tr) {
-                    nlohmann::json row = nlohmann::json::array();
-                    for (int st = 0; st < 16; ++st) row.push_back(audio_.sequencerStepActive(tr, st) ? 1 : 0);
-                    j["tracks"].push_back(row);
+            requestSaveFile(
+                "Save 16-Step Pattern",
+                "pattern_01.pwseq.json",
+                {{"PixelWave Seq (*.pwseq.json)", "*.pwseq.json"}, {"JSON Files (*.json)", "*.json"}},
+                "pwseq.json",
+                dir.string(),
+                [this](const std::string& fileBuf) {
+                    nlohmann::json j;
+                    j["bpm"] = audio_.sequencerBpm();
+                    for (int tr = 0; tr < 4; ++tr) {
+                        nlohmann::json row = nlohmann::json::array();
+                        for (int st = 0; st < 16; ++st) row.push_back(audio_.sequencerStepActive(tr, st) ? 1 : 0);
+                        j["tracks"].push_back(row);
+                    }
+                    nlohmann::json bnotes = nlohmann::json::array();
+                    for (int st = 0; st < 16; ++st) bnotes.push_back(audio_.sequencerBassNote(st));
+                    j["bass_notes"] = bnotes;
+                    std::ofstream ofs(fileBuf);
+                    if (ofs) {
+                        ofs << j.dump(2);
+                        setStatus("Saved 16-step pattern: " + fileBuf);
+                    } else {
+                        setStatus("Failed to write 16-step pattern: " + fileBuf, true);
+                    }
                 }
-                nlohmann::json bnotes = nlohmann::json::array();
-                for (int st = 0; st < 16; ++st) bnotes.push_back(audio_.sequencerBassNote(st));
-                j["bass_notes"] = bnotes;
-                std::ofstream ofs(fileBuf);
-                if (ofs) {
-                    ofs << j.dump(2);
-                    setStatus(std::string("Saved 16-step pattern: ") + fileBuf);
-                }
-            }
-#endif
+            );
         }
         ImGui::SameLine();
         if (ImGui::Button("Load 16-Step")) {
-#ifdef _WIN32
             const auto dir = getPresetsDir();
-            const std::string initDir = dir.string();
-            char fileBuf[512] = "";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "PixelWave Seq (*.pwseq.json)\0*.pwseq.json\0JSON Files (*.json)\0*.json\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = sizeof(fileBuf);
-            ofn.lpstrInitialDir = initDir.c_str();
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameA(&ofn)) {
-                std::ifstream ifs(fileBuf);
-                if (ifs) {
-                    try {
-                        auto j = nlohmann::json::parse(ifs);
-                        if (j.contains("bpm")) audio_.setSequencerBpm(j["bpm"].get<float>());
-                        if (j.contains("tracks") && j["tracks"].is_array()) {
-                            for (int tr = 0; tr < 4 && tr < static_cast<int>(j["tracks"].size()); ++tr) {
-                                for (int st = 0; st < 16 && st < static_cast<int>(j["tracks"][tr].size()); ++st) {
-                                    audio_.setSequencerStep(tr, st, j["tracks"][tr][st].get<int>() != 0);
+            requestOpenFile(
+                "Load 16-Step Pattern",
+                {{"PixelWave Seq (*.pwseq.json)", "*.pwseq.json"}, {"JSON Files (*.json)", "*.json"}},
+                dir.string(),
+                [this](const std::string& fileBuf) {
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(fileBuf, ec) || ec) {
+                        setStatus("Cannot read pattern file: " + fileBuf, true);
+                        return;
+                    }
+                    std::ifstream ifs(fileBuf);
+                    if (ifs) {
+                        try {
+                            auto j = nlohmann::json::parse(ifs);
+                            if (j.contains("bpm")) audio_.setSequencerBpm(j["bpm"].get<float>());
+                            if (j.contains("tracks") && j["tracks"].is_array()) {
+                                for (int tr = 0; tr < 4 && tr < static_cast<int>(j["tracks"].size()); ++tr) {
+                                    for (int st = 0; st < 16 && st < static_cast<int>(j["tracks"][tr].size()); ++st) {
+                                        audio_.setSequencerStep(tr, st, j["tracks"][tr][st].get<int>() != 0);
+                                    }
                                 }
                             }
-                        }
-                        if (j.contains("bass_notes") && j["bass_notes"].is_array()) {
-                            for (int st = 0; st < 16 && st < static_cast<int>(j["bass_notes"].size()); ++st) {
-                                audio_.setSequencerBassNote(st, j["bass_notes"][st].get<int>());
+                            if (j.contains("bass_notes") && j["bass_notes"].is_array()) {
+                                for (int st = 0; st < 16 && st < static_cast<int>(j["bass_notes"].size()); ++st) {
+                                    audio_.setSequencerBassNote(st, j["bass_notes"][st].get<int>());
+                                }
                             }
+                            setStatus("Loaded 16-step pattern: " + fileBuf);
+                        } catch (...) {
+                            setStatus("Failed to parse 16-step pattern JSON.", true);
                         }
-                        setStatus(std::string("Loaded 16-step pattern: ") + fileBuf);
-                    } catch (...) {
-                        setStatus("Failed to parse 16-step pattern JSON.", true);
                     }
                 }
-            }
-#endif
+            );
         }
         ImGui::SameLine();
         const int curStep = audio_.currentSequencerStep();
@@ -2457,17 +2473,7 @@ void StudioUI::drawSongStudioWindow() {
     if (!showSongStudio_) return;
 
     auto getPresetsDir = []() -> std::filesystem::path {
-        std::filesystem::path dir;
-#ifdef _WIN32
-        char exePath[MAX_PATH] = "";
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            dir = std::filesystem::path(exePath).parent_path() / "presets";
-        } else {
-            dir = std::filesystem::current_path() / "presets";
-        }
-#else
-        dir = std::filesystem::current_path() / "presets";
-#endif
+        std::filesystem::path dir(ProjectManager::getWritableAppSubdir("presets"));
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         return dir;
@@ -2537,90 +2543,86 @@ void StudioUI::drawSongStudioWindow() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Save Song")) {
-#ifdef _WIN32
             const auto dir = getPresetsDir();
-            const std::string initDir = dir.string();
-            char fileBuf[512] = "polymorph_song.pwsong.json";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "PixelWave Song (*.pwsong.json)\0*.pwsong.json\0JSON Files (*.json)\0*.json\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = sizeof(fileBuf);
-            ofn.lpstrInitialDir = initDir.c_str();
-            ofn.lpstrDefExt = "pwsong.json";
-            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-            if (GetSaveFileNameA(&ofn)) {
-                nlohmann::json j;
-                j["bpm"] = audio_.songSeqBpm();
-                j["length"] = audio_.songSeqLength();
-                j["tracks"] = nlohmann::json::array();
-                for (int tr = 0; tr < AudioEngine::kSongTracks; ++tr) {
-                    int eng = 0, inst = 0, vol = 85;
-                    bool muted = false;
-                    audio_.getSongTrackConfig(tr, eng, inst, vol, muted);
-                    nlohmann::json jt;
-                    jt["engine"] = eng;
-                    jt["instrument"] = inst;
-                    jt["volume"] = vol;
-                    jt["muted"] = muted;
-                    jt["notes"] = nlohmann::json::array();
-                    for (int st = 0; st < AudioEngine::kSongMaxSteps; ++st) {
-                        jt["notes"].push_back(audio_.songStepNote(tr, st));
+            requestSaveFile(
+                "Save 10-Track Polymorph Song",
+                "polymorph_song.pwsong.json",
+                {{"PixelWave Song (*.pwsong.json)", "*.pwsong.json"}, {"JSON Files (*.json)", "*.json"}},
+                "pwsong.json",
+                dir.string(),
+                [this](const std::string& fileBuf) {
+                    nlohmann::json j;
+                    j["bpm"] = audio_.songSeqBpm();
+                    j["length"] = audio_.songSeqLength();
+                    j["tracks"] = nlohmann::json::array();
+                    for (int tr = 0; tr < AudioEngine::kSongTracks; ++tr) {
+                        int eng = 0, inst = 0, vol = 85;
+                        bool muted = false;
+                        audio_.getSongTrackConfig(tr, eng, inst, vol, muted);
+                        nlohmann::json jt;
+                        jt["engine"] = eng;
+                        jt["instrument"] = inst;
+                        jt["volume"] = vol;
+                        jt["muted"] = muted;
+                        jt["notes"] = nlohmann::json::array();
+                        for (int st = 0; st < AudioEngine::kSongMaxSteps; ++st) {
+                            jt["notes"].push_back(audio_.songStepNote(tr, st));
+                        }
+                        j["tracks"].push_back(jt);
                     }
-                    j["tracks"].push_back(jt);
+                    std::ofstream ofs(fileBuf);
+                    if (ofs) {
+                        ofs << j.dump(2);
+                        setStatus("Saved 10-track song: " + fileBuf);
+                    } else {
+                        setStatus("Failed to write 10-track song: " + fileBuf, true);
+                    }
                 }
-                std::ofstream ofs(fileBuf);
-                if (ofs) {
-                    ofs << j.dump(2);
-                    setStatus(std::string("Saved 10-track song: ") + fileBuf);
-                }
-            }
-#endif
+            );
         }
         ImGui::SameLine();
         if (ImGui::Button("Load Song")) {
-#ifdef _WIN32
             const auto dir = getPresetsDir();
-            const std::string initDir = dir.string();
-            char fileBuf[512] = "";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "PixelWave Song (*.pwsong.json)\0*.pwsong.json\0JSON Files (*.json)\0*.json\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = sizeof(fileBuf);
-            ofn.lpstrInitialDir = initDir.c_str();
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameA(&ofn)) {
-                std::ifstream ifs(fileBuf);
-                if (ifs) {
-                    try {
-                        auto j = nlohmann::json::parse(ifs);
-                        if (j.contains("bpm")) audio_.setSongSeqBpm(j["bpm"].get<float>());
-                        if (j.contains("length")) audio_.setSongSeqLength(j["length"].get<int>());
-                        if (j.contains("tracks") && j["tracks"].is_array()) {
-                            for (int tr = 0; tr < AudioEngine::kSongTracks && tr < static_cast<int>(j["tracks"].size()); ++tr) {
-                                const auto& jt = j["tracks"][tr];
-                                audio_.setSongTrackConfig(
-                                    tr,
-                                    jt.value("engine", 0),
-                                    jt.value("instrument", 0),
-                                    jt.value("volume", 85),
-                                    jt.value("muted", false)
-                                );
-                                if (jt.contains("notes") && jt["notes"].is_array()) {
-                                    for (int st = 0; st < AudioEngine::kSongMaxSteps && st < static_cast<int>(jt["notes"].size()); ++st) {
-                                        audio_.setSongStepNote(tr, st, jt["notes"][st].get<int>());
+            requestOpenFile(
+                "Load 10-Track Polymorph Song",
+                {{"PixelWave Song (*.pwsong.json)", "*.pwsong.json"}, {"JSON Files (*.json)", "*.json"}},
+                dir.string(),
+                [this](const std::string& fileBuf) {
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(fileBuf, ec) || ec) {
+                        setStatus("Cannot read song file: " + fileBuf, true);
+                        return;
+                    }
+                    std::ifstream ifs(fileBuf);
+                    if (ifs) {
+                        try {
+                            auto j = nlohmann::json::parse(ifs);
+                            if (j.contains("bpm")) audio_.setSongSeqBpm(j["bpm"].get<float>());
+                            if (j.contains("length")) audio_.setSongSeqLength(j["length"].get<int>());
+                            if (j.contains("tracks") && j["tracks"].is_array()) {
+                                for (int tr = 0; tr < AudioEngine::kSongTracks && tr < static_cast<int>(j["tracks"].size()); ++tr) {
+                                    const auto& jt = j["tracks"][tr];
+                                    audio_.setSongTrackConfig(
+                                        tr,
+                                        jt.value("engine", 0),
+                                        jt.value("instrument", 0),
+                                        jt.value("volume", 85),
+                                        jt.value("muted", false)
+                                    );
+                                    if (jt.contains("notes") && jt["notes"].is_array()) {
+                                        for (int st = 0; st < AudioEngine::kSongMaxSteps && st < static_cast<int>(jt["notes"].size()); ++st) {
+                                            audio_.setSongStepNote(tr, st, jt["notes"][st].get<int>());
+                                        }
                                     }
                                 }
                             }
+                            setStatus("Loaded 10-track song: " + fileBuf);
+                        } catch (...) {
+                            setStatus("Failed to parse 10-track song JSON.", true);
                         }
-                        setStatus(std::string("Loaded 10-track song: ") + fileBuf);
-                    } catch (...) {
-                        setStatus("Failed to parse 10-track song JSON.", true);
                     }
                 }
-            }
-#endif
+            );
         }
 
         const int curPlayStep = audio_.currentSongSeqStep();
@@ -2829,123 +2831,114 @@ void StudioUI::drawTrackerWindow() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Load (.mod/.s3m/.xm/.it/.pwtrk)")) {
-#ifdef _WIN32
-        char filePath[MAX_PATH] = "";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "All Tracker Modules (*.mod;*.s3m;*.xm;*.it;*.pwtrk)\0*.mod;*.s3m;*.xm;*.it;*.pwtrk;*.sm\0Amiga ProTracker (*.mod)\0*.mod\0Scream Tracker 3 (*.s3m)\0*.s3m\0FastTracker II (*.xm)\0*.xm\0Impulse Tracker (*.it)\0*.it\0PixelWave Tracker (*.pwtrk)\0*.pwtrk\0All Files (*.*)\0*.*\0";
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameA(&ofn)) {
-            audio_.trackerStop();
-            TrackerSong loaded;
-            std::string err;
-            if (loadTrackerFile(filePath, loaded, err)) {
-                trackerSong_ = std::move(loaded);
-                std::snprintf(trackerTitleBuf_, sizeof(trackerTitleBuf_), "%s", trackerSong_.title.c_str());
-                trackerOrderCursor_ = 0;
-                trackerRowCursor_ = 0;
-                trackerChanCursor_ = 0;
-                audio_.setTrackerSong(trackerSong_);
-                setStatus("Loaded " + trackerSong_.sourceFormat + " module: " + trackerSong_.title);
-            } else {
-                setStatus("Tracker load failed: " + err, true);
+        requestOpenFile(
+            "Load Tracker Module",
+            {
+                {"All Tracker Modules (*.mod;*.s3m;*.xm;*.it;*.pwtrk)", "*.mod;*.s3m;*.xm;*.it;*.pwtrk;*.sm"},
+                {"Amiga ProTracker (*.mod)", "*.mod"},
+                {"Scream Tracker 3 (*.s3m)", "*.s3m"},
+                {"FastTracker II (*.xm)", "*.xm"},
+                {"Impulse Tracker (*.it)", "*.it"},
+                {"PixelWave Tracker (*.pwtrk)", "*.pwtrk"},
+                {"All Files (*.*)", "*.*"}
+            },
+            "",
+            [this](const std::string& filePath) {
+                audio_.trackerStop();
+                TrackerSong loaded;
+                std::string err;
+                if (loadTrackerFile(filePath, loaded, err)) {
+                    trackerSong_ = std::move(loaded);
+                    std::snprintf(trackerTitleBuf_, sizeof(trackerTitleBuf_), "%s", trackerSong_.title.c_str());
+                    trackerOrderCursor_ = 0;
+                    trackerRowCursor_ = 0;
+                    trackerChanCursor_ = 0;
+                    audio_.setTrackerSong(trackerSong_);
+                    setStatus("Loaded " + trackerSong_.sourceFormat + " module: " + trackerSong_.title);
+                } else {
+                    setStatus("Tracker load failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     if (ImGui::Button("Save (.pwtrk)")) {
-#ifdef _WIN32
-        char filePath[MAX_PATH] = "pixelwave_song.pwtrk";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "PixelWave Tracker (*.pwtrk)\0*.pwtrk\0";
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "pwtrk";
-        ofn.Flags = OFN_OVERWRITEPROMPT;
-        if (GetSaveFileNameA(&ofn)) {
-            std::string err;
-            if (saveTrackerPwtrk(filePath, trackerSong_, err)) {
-                setStatus(std::string("Saved tracker song: ") + filePath);
-            } else {
-                setStatus("Save failed: " + err, true);
+        requestSaveFile(
+            "Save PixelWave Tracker Song",
+            "pixelwave_song.pwtrk",
+            {{"PixelWave Tracker (*.pwtrk)", "*.pwtrk"}},
+            "pwtrk",
+            "",
+            [this](const std::string& filePath) {
+                std::string err;
+                if (saveTrackerPwtrk(filePath, trackerSong_, err)) {
+                    setStatus("Saved tracker song: " + filePath);
+                } else {
+                    setStatus("Save failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     if (ImGui::Button("Export .MOD")) {
-#ifdef _WIN32
-        char filePath[MAX_PATH] = "pixelwave_song.mod";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "Amiga ProTracker (*.mod)\0*.mod\0";
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "mod";
-        ofn.Flags = OFN_OVERWRITEPROMPT;
-        if (GetSaveFileNameA(&ofn)) {
-            std::string err;
-            if (exportTrackerMod(filePath, trackerSong_, err)) {
-                setStatus(std::string("Exported .MOD: ") + filePath);
-            } else {
-                setStatus("Export .MOD failed: " + err, true);
+        requestSaveFile(
+            "Export Amiga ProTracker .MOD",
+            "pixelwave_song.mod",
+            {{"Amiga ProTracker (*.mod)", "*.mod"}},
+            "mod",
+            "",
+            [this](const std::string& filePath) {
+                std::string err;
+                if (exportTrackerMod(filePath, trackerSong_, err)) {
+                    setStatus("Exported .MOD: " + filePath);
+                } else {
+                    setStatus("Export .MOD failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     if (ImGui::Button("Export .WAV")) {
-#ifdef _WIN32
         const std::string wavDir = ProjectManager::getExeWavDir();
         std::error_code ec;
         std::filesystem::create_directories(wavDir, ec);
-        char filePath[MAX_PATH] = "pixelwave_tracker.wav";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "WAV Audio (*.wav)\0*.wav\0";
-        ofn.lpstrInitialDir = wavDir.c_str();
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "wav";
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-        if (GetSaveFileNameA(&ofn)) {
-            std::vector<float> buf;
-            AudioEngine::renderTrackerSongOffline(trackerSong_, buf, 48000);
-            std::string err;
-            if (AudioExporter::writeWavFile(filePath, buf, 48000, 2, WavBitDepth::PCM16, err)) {
-                setStatus(std::string("Exported Tracker WAV: ") + filePath);
-            } else {
-                setStatus("Tracker WAV export failed: " + err, true);
+        requestSaveFile(
+            "Export Tracker Song as WAV",
+            "pixelwave_tracker.wav",
+            {{"WAV Audio (*.wav)", "*.wav"}},
+            "wav",
+            wavDir,
+            [this](const std::string& filePath) {
+                std::vector<float> buf;
+                AudioEngine::renderTrackerSongOffline(trackerSong_, buf, 48000);
+                std::string err;
+                if (AudioExporter::writeWavFile(filePath, buf, 48000, 2, WavBitDepth::PCM16, err)) {
+                    setStatus("Exported Tracker WAV: " + filePath);
+                } else {
+                    setStatus("Tracker WAV export failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     if (ImGui::Button("Export .MP3")) {
-#ifdef _WIN32
-        char filePath[MAX_PATH] = "pixelwave_tracker.mp3";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "MP3 Audio (*.mp3)\0*.mp3\0";
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "mp3";
-        ofn.Flags = OFN_OVERWRITEPROMPT;
-        if (GetSaveFileNameA(&ofn)) {
-            std::vector<float> buf;
-            AudioEngine::renderTrackerSongOffline(trackerSong_, buf, 44100);
-            std::string err;
-            if (AudioExporter::writeMp3File(filePath, buf, 44100, 2, 192, nullptr, err)) {
-                setStatus(std::string("Exported Tracker MP3: ") + filePath);
-            } else {
-                setStatus("Tracker MP3 export failed: " + err, true);
+        requestSaveFile(
+            "Export Tracker Song as MP3",
+            "pixelwave_tracker.mp3",
+            {{"MP3 Audio (*.mp3)", "*.mp3"}},
+            "mp3",
+            ProjectManager::getExeWavDir(),
+            [this](const std::string& filePath) {
+                std::vector<float> buf;
+                AudioEngine::renderTrackerSongOffline(trackerSong_, buf, 44100);
+                std::string err;
+                if (AudioExporter::writeMp3File(filePath, buf, 44100, 2, 192, nullptr, err)) {
+                    setStatus("Exported Tracker MP3: " + filePath);
+                } else {
+                    setStatus("Tracker MP3 export failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.18f, 0.22f, 1.0f));
@@ -2990,24 +2983,21 @@ void StudioUI::drawTrackerWindow() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send this Tracker song into the MIDI Player & Piano Falling Notes / Learn Mode and play it.");
     ImGui::SameLine();
     if (ImGui::Button("Export .MID")) {
-#ifdef _WIN32
-        char filePath[MAX_PATH] = "pixelwave_tracker.mid";
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "MIDI File (*.mid)\0*.mid\0";
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "mid";
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-        if (GetSaveFileNameA(&ofn)) {
-            std::string err;
-            if (exportTrackerMid(filePath, trackerSong_, err)) {
-                setStatus(std::string("Exported .MID file: ") + filePath);
-            } else {
-                setStatus("Export .MID failed: " + err, true);
+        requestSaveFile(
+            "Export Tracker Song as Standard MIDI",
+            "pixelwave_tracker.mid",
+            {{"MIDI File (*.mid)", "*.mid"}},
+            "mid",
+            "",
+            [this](const std::string& filePath) {
+                std::string err;
+                if (exportTrackerMid(filePath, trackerSong_, err)) {
+                    setStatus("Exported .MID file: " + filePath);
+                } else {
+                    setStatus("Export .MID failed: " + err, true);
+                }
             }
-        }
-#endif
+        );
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export this Tracker song as a Standard MIDI file (.mid).");
     ImGui::SameLine();
@@ -3178,26 +3168,26 @@ void StudioUI::drawTrackerWindow() {
             ImGui::TextDisabled("No PCM sample loaded");
         }
         if (ImGui::Button("Load .WAV##TrkWav", ImVec2(-1.0f, 0.0f))) {
-#ifdef _WIN32
-            char filePath[MAX_PATH] = "";
-            OPENFILENAMEA ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = "Audio Files (*.wav;*.mp3)\0*.wav;*.mp3\0";
-            ofn.lpstrFile = filePath;
-            ofn.nMaxFile = MAX_PATH;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameA(&ofn)) {
-                auto sb = std::make_shared<SamplerBuffer>();
-                std::string err;
-                if (loadWavForSampler(filePath, *sb, &err)) {
-                    curInst.sampleBuf = sb;
-                    curInst.name = sb->fileName;
-                    audio_.setTrackerSong(trackerSong_);
-                } else {
-                    setStatus(err, true);
+            const int slot = trackerInstCursor_;
+            requestOpenFile(
+                "Load Tracker Instrument Sample",
+                {{"Audio Files (*.wav;*.mp3)", "*.wav;*.mp3"}, {"All Files (*.*)", "*.*"}},
+                ProjectManager::getExeWavDir(),
+                [this, slot](const std::string& filePath) {
+                    if (slot < 1 || slot > kMaxTrackerInstruments) return;
+                    auto sb = std::make_shared<SamplerBuffer>();
+                    std::string err;
+                    if (loadWavForSampler(filePath, *sb, &err)) {
+                        auto& inst = trackerSong_.instruments[static_cast<size_t>(slot)];
+                        inst.sampleBuf = sb;
+                        inst.name = sb->fileName;
+                        audio_.setTrackerSong(trackerSong_);
+                        setStatus("Loaded tracker instrument sample: " + sb->fileName);
+                    } else {
+                        setStatus(err, true);
+                    }
                 }
-            }
-#endif
+            );
         }
     }
 
@@ -3782,6 +3772,16 @@ void StudioUI::drawSfxPackGenWindow() {
     const char* fmts[2] = {"WAV (16-bit)", "MP3 (192 kbps)"};
     ImGui::Combo("Format", &sfxPackFmt_, fmts, 2);
     ImGui::InputText("Output Folder", sfxPackDir_, sizeof(sfxPackDir_));
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...##SfxDir")) {
+        requestSelectFolder(
+            "Select SFX Pack Output Folder",
+            sfxPackDir_,
+            [this](const std::string& dir) {
+                copyStr(sfxPackDir_, sizeof(sfxPackDir_), dir);
+            }
+        );
+    }
 
     ImGui::Spacing();
     if (ImGui::Button("Generate & Export SFX Pack!", ImVec2(-1.0f, 36.0f))) {
@@ -4331,46 +4331,43 @@ void StudioUI::drawInstrumentCreatorWindow() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Save As... (Choose File Name)", ImVec2(-1.0f, 34.0f))) {
-#ifdef _WIN32
         const std::string instDir = ProjectManager::getExeInstrumentDir();
         std::error_code ec;
         std::filesystem::create_directories(instDir, ec);
-        char filePath[MAX_PATH] = "";
-        std::snprintf(filePath, sizeof(filePath), "%s.pwinst.json", instNameBuf_[0] ? instNameBuf_ : "custom_inst");
-        OPENFILENAMEA ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = "PixelWave Instrument (*.pwinst.json)\0*.pwinst.json\0";
-        ofn.lpstrInitialDir = instDir.c_str();
-        ofn.lpstrFile = filePath;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = "pwinst.json";
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-        if (GetSaveFileNameA(&ofn)) {
-            std::string pathStr = filePath;
-            if (pathStr.size() < 12 || pathStr.compare(pathStr.size() - 12, 12, ".pwinst.json") != 0) {
-                pathStr += ".pwinst.json";
+        char defBuf[256];
+        std::snprintf(defBuf, sizeof(defBuf), "%s.pwinst.json", instNameBuf_[0] ? instNameBuf_ : "custom_inst");
+        const SynthParams draftCopy = instDraft_;
+        const auto saveSmp = (instDraft_.synthMode == SynthEngineMode::LoFiSampler)
+            ? (instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer())
+            : nullptr;
+        requestSaveFile(
+            "Save Custom Instrument As",
+            defBuf,
+            {{"PixelWave Instrument (*.pwinst.json)", "*.pwinst.json"}},
+            "pwinst.json",
+            instDir,
+            [this, draftCopy, saveSmp](std::string pathStr) {
+                if (pathStr.size() < 12 || pathStr.compare(pathStr.size() - 12, 12, ".pwinst.json") != 0) {
+                    pathStr += ".pwinst.json";
+                }
+                std::string stem = std::filesystem::path(pathStr).filename().string();
+                if (stem.size() > 12) stem.resize(stem.size() - 12);
+                std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", stem.c_str());
+                std::string err;
+                if (ProjectManager::saveCustomInstrumentToPath(pathStr, stem, draftCopy, &err, saveSmp)) {
+                    presets_.reloadCustomInstruments();
+                    project_.params = draftCopy;
+                    project_.activePresetName = stem;
+                    if (saveSmp) setGlobalSamplerBuffer(saveSmp);
+                    slSyncToPiano_ = false;
+                    audio_.updateParams(project_.params);
+                    markWaveformDirty(true);
+                    setStatus("Saved custom instrument: " + stem + " (" + pathStr + ")");
+                } else {
+                    setStatus("Save instrument failed: " + err, true);
+                }
             }
-            std::string stem = std::filesystem::path(pathStr).filename().string();
-            if (stem.size() > 12) stem.resize(stem.size() - 12);
-            std::snprintf(instNameBuf_, sizeof(instNameBuf_), "%s", stem.c_str());
-            std::string err;
-            const auto saveSmp = (instDraft_.synthMode == SynthEngineMode::LoFiSampler)
-                ? (instSampleBuf_ ? instSampleBuf_ : getGlobalSamplerBuffer())
-                : nullptr;
-            if (ProjectManager::saveCustomInstrumentToPath(pathStr, stem, instDraft_, &err, saveSmp)) {
-                presets_.reloadCustomInstruments();
-                project_.params = instDraft_;
-                project_.activePresetName = stem;
-                if (saveSmp) setGlobalSamplerBuffer(saveSmp);
-                slSyncToPiano_ = false;
-                audio_.updateParams(project_.params);
-                markWaveformDirty(true);
-                setStatus("Saved custom instrument: " + stem + " (" + pathStr + ")");
-            } else {
-                setStatus("Save instrument failed: " + err, true);
-            }
-        }
-#endif
+        );
     }
 
     ImGui::EndChild();
@@ -4666,7 +4663,6 @@ void StudioUI::drawTrackerInstrumentsWindow() {
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("WAV")) {
-#ifdef _WIN32
                 const std::string wavDir = ProjectManager::getExeWavDir();
                 std::error_code ec;
                 std::filesystem::create_directories(wavDir, ec);
@@ -4675,25 +4671,23 @@ void StudioUI::drawTrackerInstrumentsWindow() {
                     if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
                 }
                 defName += ".wav";
-                char filePath[MAX_PATH] = "";
-                std::snprintf(filePath, sizeof(filePath), "%s", defName.c_str());
-                OPENFILENAMEA ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "WAV Audio (*.wav)\0*.wav\0";
-                ofn.lpstrInitialDir = wavDir.c_str();
-                ofn.lpstrFile = filePath;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.lpstrDefExt = "wav";
-                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-                if (GetSaveFileNameA(&ofn)) {
-                    std::string err;
-                    if (exportTrackerInstrumentWav(ti, filePath, trackerTestMidi_, &err)) {
-                        setStatus(std::string("Saved instrument WAV: ") + filePath);
-                    } else {
-                        setStatus("WAV export failed: " + err, true);
+                const TrackerInstrument tiCopy = ti;
+                const int midi = useMidi;
+                requestSaveFile(
+                    "Export Tracker Instrument WAV",
+                    defName,
+                    {{"WAV Audio (*.wav)", "*.wav"}},
+                    "wav",
+                    wavDir,
+                    [this, tiCopy, midi](const std::string& filePath) {
+                        std::string err;
+                        if (exportTrackerInstrumentWav(tiCopy, filePath, midi, &err)) {
+                            setStatus("Saved instrument WAV: " + filePath);
+                        } else {
+                            setStatus("WAV export failed: " + err, true);
+                        }
                     }
-                }
-#endif
+                );
             }
 
             ImGui::PopID();

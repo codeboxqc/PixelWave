@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 
 namespace pw {
@@ -485,6 +486,11 @@ float WavetableSynth::process(float freqHz, int bankIdx, float posPct, float sca
 // 6. Lo-Fi DPCM Sampler
 // ============================================================================
 bool loadWavForSampler(const std::string& path, SamplerBuffer& outBuf, std::string* errOut) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        if (errOut) *errOut = "Selected path is not a readable audio file: " + path;
+        return false;
+    }
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 2, 48000);
     ma_decoder dec{};
     if (ma_decoder_init_file(path.c_str(), &cfg, &dec) != MA_SUCCESS) {
